@@ -8,8 +8,8 @@ case "$arch" in
     *) echo "ntcamera supports Linux amd64 and arm64 workers" >&2; exit 1 ;;
 esac
 
-mkdir -p dist
-stage=$(mktemp -d dist/.ntcamera.XXXXXXXX)
+mkdir -p bin
+stage=$(mktemp -d bin/.ntcamera.XXXXXXXX)
 trap 'rm -rf "$stage"' EXIT
 name="ntcamera-linux-$arch"
 bundle="$stage/$name"
@@ -36,4 +36,4 @@ for module in nimbleterminal.dev/ntmediabox nimbleterminal.dev/ntconfine \
 done
 
 tar -czf "$stage/$name.tar.gz" -C "$stage" "$name"
-mv "$stage/$name.tar.gz" "dist/$name.tar.gz"
+mv "$stage/$name.tar.gz" "bin/$name.tar.gz"

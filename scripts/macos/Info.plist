@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key><string>dev.nimbleterminal.ntcamera.cameralab</string>
+    <key>CFBundleName</key><string>Camera Lab</string>
+    <key>CFBundleExecutable</key><string>cameralab</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleVersion</key><string>1</string>
+    <key>NSCameraUsageDescription</key><string>Show the selected camera in Camera Lab when you enable live capture.</string>
+</dict>
+</plist>

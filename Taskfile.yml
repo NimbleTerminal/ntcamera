@@ -12,8 +12,84 @@ tasks:
     cmds:
       - go build -mod=readonly ./...
 
+  demo:
+    desc: Build and run Camera Lab in the terminal
+    interactive: true
+    vars:
+      EXE: '{{if eq OS "windows"}}.exe{{end}}'
+    cmds:
+      - task: demo-linux-helpers
+      - task: build-macos-demo
+      - cmd: go -C examples/cameralab build -mod=readonly -o ../../bin/cameralab{{.EXE}} .
+        if: '{{ne OS "darwin"}}'
+      - '{{if eq OS "darwin"}}./bin/CameraLab.app/Contents/MacOS/cameralab{{else}}./bin/cameralab{{.EXE}}{{end}} {{.CLI_ARGS}}'
+
+  demo-linux-helpers:
+    internal: true
+    platforms: [linux/amd64, linux/arm64]
+    env:
+      CGO_ENABLED: '0'
+    cmds:
+      - go build -mod=readonly -o bin/ntcamera-worker ./cmd/ntcamera-worker
+      - go build -mod=readonly -o bin/ntconfine-stage nimbleterminal.dev/ntconfine/cmd/ntconfine-stage
+
+  test-linux-camera:
+    desc: Capture two frames through the confined Linux worker (MODE=video0.YUYV.640x480)
+    platforms: [linux/amd64, linux/arm64]
+    vars:
+      MODE: '{{.MODE | default "video0.YUYV.640x480"}}'
+    env:
+      NTCAMERA_TEST_MODE: '{{.MODE}}'
+      NTCAMERA_TEST_WORKER: '{{.ROOT_DIR}}/bin/ntcamera-worker'
+      NTCAMERA_TEST_STAGE: '{{.ROOT_DIR}}/bin/ntconfine-stage'
+    cmds:
+      - task: demo-linux-helpers
+      - go test -mod=readonly -run '^TestConfinedCamera$' -count=1 -v .
+
+  demo-check:
+    desc: Check the native and browser Camera Lab builds
+    dir: examples/cameralab
+    cmds:
+      - go test -mod=readonly -race ./...
+      - GOOS=js GOARCH=wasm go vet ./...
+      - GOOS=js GOARCH=wasm go build -mod=readonly -o ../../bin/web/app.wasm .
+      - GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -mod=readonly -o ../../bin/cameralab-linux-amd64 .
+
+  build-macos-demo:
+    desc: Build and sign native Camera Lab and its confined AVFoundation worker
+    platforms: [darwin]
+    cmds:
+      - sh scripts/build-macos.sh
+
+  test-macos-worker:
+    desc: Check a signed worker under macOS confinement with capture paused
+    platforms: [darwin]
+    cmds:
+      - sh scripts/build-macos.sh --check-worker
+
+  test-macos-camera:
+    desc: Request video access and verify two frames through the confined macOS worker
+    platforms: [darwin]
+    cmds:
+      - task: build-macos-demo
+      - ./bin/CameraLab.app/Contents/MacOS/cameralab -check-camera {{.CLI_ARGS}}
+
+  demo-web:
+    desc: Build the Camera Lab WASM app and Booba static host
+    dir: examples/cameralab
+    cmds:
+      - go tool booba-assets --no-index ../../bin/web
+      - cp web/index.html ../../bin/web/
+      - GOOS=js GOARCH=wasm go build -mod=readonly -o ../../bin/web/app.wasm .
+
+  demo-serve:
+    desc: Serve Camera Lab on http://localhost:8090
+    deps: [demo-web]
+    cmds:
+      - python3 -m http.server 8090 --bind 127.0.0.1 --directory bin/web
+
   package-linux:
-    desc: Bundle the Linux worker, confinement stage, and license notices in dist/
+    desc: Bundle the Linux worker, confinement stage, and license notices in bin/
     cmds:
       - sh scripts/package-linux.sh
 
@@ -38,6 +114,7 @@ tasks:
       - CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go vet ./...
       - task: test
       - task: test-wasm
+      - task: demo-check
       - task: build
       - for: [linux/amd64, linux/arm64, darwin/arm64, windows/amd64, js/wasm]
         cmd: CGO_ENABLED=0 GOOS={{index (splitList "/" .ITEM) 0}} GOARCH={{index (splitList "/" .ITEM) 1}} go build -mod=readonly ./...

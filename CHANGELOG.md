@@ -1,0 +1,15 @@
+# CHANGELOG
+
+## Unreleased
+
+- Show the native Camera Lab preview and controls with Kitty raster graphics on supported terminals and glyphs elsewhere.
+- Add a CLI-built macOS Camera Lab development bundle with a Swift AVFoundation worker. The build uses the camera policy from the sibling ntconfine checkout. Run `task test-macos-worker` to check the signed worker or `task test-macos-camera` for the live hardware check.
+- Fix native macOS camera discovery after permission is granted and request the selected dimensions on the AVFoundation output. Verified two 640×480 RGBA frames from the built-in MacBook Pro camera.
+
+## v0.1.0 (2026-11-18)
+
+- Capture live RGBA frames on Linux amd64 and arm64 with a CGO-free V4L2 worker. Select a progressive YUYV or UYVY mode and pass one open camera descriptor to the worker under ntconfine.
+- Stream frames and status through ntmediabox. Hosts can pause and resume capture, change the output size, or reopen the same camera with a different capture mode.
+- Capture video in Go browser applications through `ntcamera/browser`. Request a camera with `getUserMedia`, sample bounded RGBA frames, and release the tracks with `Close`.
+- Add Camera Lab for native terminals and Booba in the browser. Try the GPU effects on color bars before enabling a camera. The ntimgui controls adjust exposure, contrast, saturation, mirroring, blur, and swirl with a movable center.
+- Package the Linux worker and confinement stage together with their license notices using `task package-linux`. ntcamera’s own source is MIT-licensed.

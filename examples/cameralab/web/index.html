@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Camera Lab · Nimble Terminal</title>
+<style>
+:root { color-scheme:dark; font:16px/1.45 Inter,system-ui,sans-serif; background:#131519; color:#f5f4ee }
+* { box-sizing:border-box }
+body { margin:0 }
+main { max-width:1190px; margin:auto; padding:clamp(16px,4vw,55px) }
+header { display:flex; align-items:center; justify-content:space-between; padding-bottom:16px; border-bottom:1px solid #46494b }
+header strong { font:600 14px ui-monospace,monospace; letter-spacing:.04em }
+a { color:inherit; text-underline-offset:4px }
+header a { color:#c5c6c2; font-size:14px }
+h1 { margin:32px 0 4px; font-size:clamp(38px,6vw,72px); letter-spacing:-.065em; line-height:1.1 }
+p { margin:8px 0 24px; color:#c4c5c2 }
+.workspace { display:grid; grid-template-columns:1.2fr 1fr; gap:18px; align-items:start }
+figure, .desk { margin:0; min-width:0; background:#1e2125; border:1px solid #424649; border-radius:8px; overflow:hidden }
+figcaption,.desk h2 { margin:0; padding:12px 16px; font:600 13px ui-monospace,monospace; display:flex; justify-content:space-between; gap:12px }
+#signal { color:#c9e5c4; font-weight:400 }
+#monitor { aspect-ratio:4/3; container-type:size; display:grid; place-items:center; background:#080a0b }
+#surface { --aspect:1.333333; position:relative; width:min(100cqw, calc(100cqh * var(--aspect))); overflow:hidden }
+#preview { width:100%; height:auto; display:block }
+#surface[data-picking=true] canvas { touch-action:none; cursor:crosshair }
+#surface[data-picking=true]::after { content:""; position:absolute; pointer-events:none; left:var(--x,50%); top:var(--y,50%); transform:translate(-50%,-50%); width:12px; height:12px; border-radius:50%; border:2px solid white; box-shadow:0 0 0 1px #111, inset 0 0 0 1px #111 }
+#terminal { height:300px; background:#141619; overflow:hidden; padding:6px }
+.hint { margin:0; padding:12px 16px; font-size:13px; color:#d0d1cb }
+footer { margin-top:26px; border-top:1px solid #46494b; padding-top:14px; display:flex; gap:12px 28px; flex-wrap:wrap; font-size:13px; color:#bcbfba }
+footer a { font-weight:650; color:#eeefe5 }
+@media(max-width:760px) { .workspace {grid-template-columns:1fr} #terminal {height:275px} h1 {margin-top:20px} }
+</style>
+</head>
+<body><main>
+<header><strong>Nimble Terminal</strong><a href="https://github.com/NimbleTerminal/ntcamera">Source code ↗</a></header>
+<h1>Camera Lab</h1>
+<p>Grade the test signal or enable your camera. Frames are processed on this device.</p>
+<div class="workspace">
+<figure><figcaption>Output monitor <span id="signal" role="status">Loading WebGPU…</span></figcaption><div id="monitor"><div id="surface"><canvas id="preview" width="480" height="360" aria-label="GPU-processed video preview"></canvas></div></div></figure>
+<section class="desk"><h2>Grading desk</h2><div id="terminal" aria-label="Interactive grading controls"></div><p class="hint">Drag a slider, or use Tab and the arrow keys. C toggles the camera. In Effects, click or drag the preview to move the swirl center. R resets both tabs.</p></section>
+</div>
+<footer aria-label="Libraries used">
+<span><a href="https://github.com/NimbleTerminal/ntcamera">ntcamera</a> · capture</span>
+<span><a href="https://github.com/NimbleTerminal/ntgpuimage">ntgpuimage</a> · WebGPU grading</span>
+<span><a href="https://github.com/NimbleTerminal/ntimgui">ntimgui</a> · controls</span>
+<span><a href="https://github.com/NimbleTerminal/booba">Booba</a> / <a href="https://github.com/NimbleTerminal/ntwebterm">ntwebterm</a> · terminal</span>
+</footer>
+</main>
+<script src="wasm_exec.js"></script>
+<script type="module">
+const signal = document.getElementById('signal');
+try {
+    const {BoobaTerminal} = await import('./booba/booba.js');
+    const term = new BoobaTerminal('terminal', {fontSize:14, theme:{background:'#141619', foreground:'#eceee5'}});
+    await term.init();
+    const go = new Go();
+    const {instance} = await WebAssembly.instantiateStreaming(fetch('app.wasm'),go.importObject);
+    const running = go.run(instance);
+    term.connectWasm();
+    term.focus();
+    const canvas = document.getElementById('preview');
+    function placeCenter(e) {
+        const rect = canvas.getBoundingClientRect();
+        const percent = fraction => 100 * Math.max(0, Math.min(1, fraction));
+        canvas.pickSwirlCenter(percent((e.clientX - rect.left) / rect.width),
+                               percent((e.clientY - rect.top) / rect.height));
+    }
+    canvas.onpointerdown = e => {
+        if (!e.isPrimary || e.button !== 0 || !canvas.pickSwirlCenter || canvas.parentElement.dataset.picking !== 'true') return;
+        e.preventDefault();
+        canvas.setPointerCapture(e.pointerId);
+        placeCenter(e);
+    };
+    canvas.onpointermove = e => {
+        if (canvas.hasPointerCapture(e.pointerId)) placeCenter(e);
+    };
+    const syncSize = setInterval(() => {
+        if (globalThis.bubbletea_resize) {
+            bubbletea_resize(term.cols,term.rows);
+            clearInterval(syncSize);
+        }
+    }, 20);
+    await running;
+    clearInterval(syncSize);
+    term.dispose();
+} catch (err) {
+    signal.textContent = 'Demo failed to start. Reload to retry.';
+    console.error(err);
+}
+</script></body></html>
