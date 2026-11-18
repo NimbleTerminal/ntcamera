@@ -121,7 +121,9 @@ Stopping capture releases this demo’s use of the device. Revoking a remembered
 
 ## Linux device access
 
-The host opens exactly `/dev/videoN` with read/write access, nonblocking I/O, close-on-exec and no symlink following. It checks the open descriptor for a video4linux character device (major 81). `StartMediaHelper` passes it via `HelperConfig.ExtraFiles` and the host closes its copy after launch. All V4L2 ioctls, MMAP and pixel conversion take place inside the helper.
+**Linux capture works with the released ntconfine v0.2.0.** Only the host needs filesystem access to the selected `/dev/videoN`. The `Policy.Camera` option belongs to the macOS backend, where AVFoundation discovers and opens the camera inside the confined worker.
+
+The Linux host opens the device read/write with nonblocking I/O, close-on-exec and no symlink following. It verifies that the open descriptor refers to a video4linux character device (major 81), passes it to `StartMediaHelper` via `HelperConfig.ExtraFiles`, then closes its copy. The worker uses fd 4 for V4L2 ioctls and MMAP, converts the pixels to RGBA, and sends frames over the ntmediabox socket on fd 3. [Linux host and worker implementation](native_linux.go)
 
 | Launch setting | Value |
 | --- | --- |
@@ -132,7 +134,7 @@ The host opens exactly `/dev/videoN` with read/write access, nonblocking I/O, cl
 
 Landlock associates `LANDLOCK_ACCESS_FS_IOCTL_DEV` with the device descriptor at open time. The inherited descriptor carries the host's access to that camera. The confined worker can issue device ioctls on it, including operations beyond the capture subset used here. Access to a camera driver is part of the trust decision when selecting a device. [Landlock file descriptor access rights](https://docs.kernel.org/userspace-api/landlock.html)
 
-For a future worker that opens device paths itself, ntconfine would need a per-device policy grant for `READ_FILE | WRITE_FILE | IOCTL_DEV` on the exact character node, with ABI 5 or newer for ioctl mediation. v0.2.0's read and write path lists cannot express that grant. The descriptor approach works with the released API. [ntconfine stage](https://github.com/NimbleTerminal/ntconfine/blob/v0.2.0/confine_linux.go)
+Moving the device open into the Linux worker would require a new ntconfine policy grant for `READ_FILE | WRITE_FILE | IOCTL_DEV` on the exact character node, with Landlock ABI 5 or newer for ioctl mediation. [ntconfine v0.2.0 Linux stage](https://github.com/NimbleTerminal/ntconfine/blob/v0.2.0/confine_linux.go)
 
 `internal/v4l2` implements QUERYCAP, S_FMT, REQBUFS, QUERYBUF/MMAP, QBUF, STREAMON, DQBUF and STREAMOFF. It checks the negotiated layout, mapping sizes, returned index and bytes used before sampling a frame. Each poll drains superseded ready buffers so only the latest sample is converted, respects padded scanlines, and requeues buffers after copying. At most 16 mappings (64 MiB per buffer, 256 MiB total) bound device buffer use. The converter handles BT.601 and BT.709 Y′CbCr matrices at full or limited range. Cameras requiring MJPEG, multi-planar capture, or other colorimetry need an additional backend mode. [V4L2 streaming I/O](https://docs.kernel.org/userspace-api/media/v4l/mmap.html)
 
