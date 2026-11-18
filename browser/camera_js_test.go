@@ -16,7 +16,7 @@ func TestBrowserCapture(t *testing.T) {
 		const mock = {stops: 0};
 		const stream = {active: true, getTracks: () => [{stop: () => mock.stops++}]};
 		mock.grant = () => mock.resolve(stream);
-		const video = {currentTime: 1, videoWidth: 8, videoHeight: 4, readyState: 2, play: () => Promise.resolve()};
+		const video = {currentTime: 1, videoWidth: 8, videoHeight: 4, readyState: 2, play: () => ({then: resolve => resolve()})};
 		mock.video = video;
 		const graphics = {drawImage() {}, getImageData(x,y,w,h) { return {data: new Uint8ClampedArray(w*h*4).fill(255)} }};
 		const canvas = {width: 0, height: 0, getContext: () => graphics};

@@ -95,17 +95,25 @@ type result struct {
 // The JS permission prompt can outlive ctx. Keep its handlers until the
 // promise settles so a late stream always has an owner to stop its tracks.
 func await(ctx context.Context, promise js.Value, discard func(js.Value)) (js.Value, error) {
-	done := make(chan result)
+	var mu sync.Mutex
+	abandoned := false
+	done := make(chan result, 1)
 	var resolve, reject js.Func
 	resolve = js.FuncOf(func(_ js.Value, args []js.Value) any {
 		defer resolve.Release()
 		defer reject.Release()
-		select {
-		case done <- result{value: args[0]}:
-		case <-ctx.Done():
-			if discard != nil {
-				discard(args[0])
-			}
+		var value js.Value
+		if len(args) > 0 {
+			value = args[0]
+		}
+		mu.Lock()
+		drop := abandoned
+		if !drop {
+			done <- result{value: value}
+		}
+		mu.Unlock()
+		if drop && discard != nil && value.Truthy() {
+			discard(value)
 		}
 		return nil
 	})
@@ -118,10 +126,11 @@ func await(ctx context.Context, promise js.Value, discard func(js.Value)) (js.Va
 				message += " (" + name.String() + ")"
 			}
 		}
-		select {
-		case done <- result{err: errors.New(message)}:
-		case <-ctx.Done():
+		mu.Lock()
+		if !abandoned {
+			done <- result{err: errors.New(message)}
 		}
+		mu.Unlock()
 		return nil
 	})
 	promise.Call("then", resolve, reject)
@@ -129,6 +138,17 @@ func await(ctx context.Context, promise js.Value, discard func(js.Value)) (js.Va
 	case r := <-done:
 		return r.value, r.err
 	case <-ctx.Done():
+		mu.Lock()
+		abandoned = true
+		select {
+		case r := <-done:
+			mu.Unlock()
+			if discard != nil && r.value.Truthy() {
+				discard(r.value)
+			}
+		default:
+			mu.Unlock()
+		}
 		return js.Undefined(), ctx.Err()
 	}
 }
