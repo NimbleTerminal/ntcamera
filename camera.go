@@ -30,7 +30,7 @@ var ErrUnsupported = errors.New("ntcamera: confined capture unsupported on this 
 
 func validDevice(device string) bool {
 	index, ok := strings.CutPrefix(device, "video")
-	if !ok || len(index) == 0 || len(index) > 10 {
+	if !ok || len(index) == 0 || len(index) > 10 || (len(index) > 1 && index[0] == '0') {
 		return false
 	}
 	for _, digit := range index {

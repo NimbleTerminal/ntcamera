@@ -31,12 +31,8 @@ func startHelper(cfg WorkerConfig, device string, onStatus func(ntmediabox.Statu
 	}
 	file := os.NewFile(uintptr(fd), path)
 	defer file.Close()
-	var stat unix.Stat_t
-	if err := unix.Fstat(fd, &stat); err != nil {
+	if err := checkVideoDevice(fd, path); err != nil {
 		return nil, err
-	}
-	if stat.Mode&unix.S_IFMT != unix.S_IFCHR || unix.Major(uint64(stat.Rdev)) != 81 {
-		return nil, fmt.Errorf("ntcamera: %s is not a video4linux character device", path)
 	}
 	client, _, err := ntmediabox.StartMediaHelper(ntmediabox.HelperConfig{
 		Policy:     ntmediabox.Policy{ExecPaths: []string{worker}},
@@ -46,13 +42,37 @@ func startHelper(cfg WorkerConfig, device string, onStatus func(ntmediabox.Statu
 	return client, err
 }
 
+func checkVideoDevice(fd int, name string) error {
+	var stat unix.Stat_t
+	if err := unix.Fstat(fd, &stat); err != nil {
+		return err
+	}
+	if stat.Mode&unix.S_IFMT != unix.S_IFCHR || unix.Major(uint64(stat.Rdev)) != 81 {
+		return fmt.Errorf("ntcamera: %s is not a video4linux character device", name)
+	}
+	return nil
+}
+
 // ServeWorker runs the dedicated helper on the descriptors from Start.
 // device is a protocol identifier for fd 4, never a path opened by the worker.
 func ServeWorker(device string) error {
 	if !validDevice(device) {
 		return errors.New("ntcamera: invalid worker device name")
 	}
-	const deviceFD = 4
+	const (
+		connFD   = 3
+		deviceFD = 4
+	)
+	var stat unix.Stat_t
+	if err := unix.Fstat(connFD, &stat); err != nil {
+		return err
+	}
+	if kind := stat.Mode & unix.S_IFMT; kind != unix.S_IFSOCK && kind != unix.S_IFIFO {
+		return errors.New("ntcamera: fd 3 is not a helper connection")
+	}
+	if err := checkVideoDevice(deviceFD, "fd 4"); err != nil {
+		return err
+	}
 	defer unix.Close(deviceFD)
 	// Reassert nonblocking after os/exec has passed the descriptor.
 	if err := unix.SetNonblock(deviceFD, true); err != nil {

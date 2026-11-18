@@ -14,13 +14,15 @@ import (
 // These are the 64-bit asm-generic linux/videodev2.h layouts and _IOC
 // directions used by amd64 and arm64. Keep other ABIs behind their own tags.
 const (
-	videoCapture   = 1
-	memoryMmap     = 1
-	bufferCount    = 4
-	maxBufferBytes = 64 << 20
-	iocRead        = 2
-	iocWrite       = 1
-	iocRW          = iocRead | iocWrite
+	videoCapture        = 1
+	memoryMmap          = 1
+	bufferCount         = 4
+	maxBuffers          = 16
+	maxBufferBytes      = 64 << 20
+	maxTotalBufferBytes = 256 << 20
+	iocRead             = 2
+	iocWrite            = 1
+	iocRW               = iocRead | iocWrite
 )
 
 type capability struct {
@@ -129,15 +131,17 @@ func (d *Device) Start(pixelFormat string, width, height int) (err error) {
 			err = errors.Join(err, d.Release())
 		}
 	}()
-	if req.Count < 1 || req.Count > bufferCount {
+	if req.Count < 1 || req.Count > maxBuffers {
 		return errors.New("v4l2: invalid buffer count")
 	}
+	var totalBytes uint64
 	for i := range req.Count {
 		b := buffer{Index: i, Type: videoCapture, Memory: memoryMmap}
 		if err := ioctl(d.fd, iocRW, 9, &b); err != nil { // QUERYBUF
 			return err
 		}
-		if b.Length < uint32(d.stride*(height-1)+2*width) || b.Length > maxBufferBytes {
+		totalBytes += uint64(b.Length)
+		if b.Length < uint32(d.stride*(height-1)+2*width) || b.Length > maxBufferBytes || totalBytes > maxTotalBufferBytes {
 			return errors.New("v4l2: invalid mapping length")
 		}
 		data, err := unix.Mmap(d.fd, int64(uint32(b.Offset)), int(b.Length), unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED)
@@ -163,25 +167,40 @@ func (d *Device) queue(index uint32) error {
 }
 
 func (d *Device) Frame(w, h int) ([]byte, int, int, error) {
-	b := buffer{Type: videoCapture, Memory: memoryMmap}
-	if err := ioctl(d.fd, iocRW, 17, &b); err != nil { // DQBUF on O_NONBLOCK fd
-		if errors.Is(err, unix.EAGAIN) {
-			return nil, 0, 0, nil
+	var latest buffer
+	ready := false
+	for range len(d.maps) {
+		b := buffer{Type: videoCapture, Memory: memoryMmap}
+		if err := ioctl(d.fd, iocRW, 17, &b); err != nil { // DQBUF on O_NONBLOCK fd
+			if errors.Is(err, unix.EAGAIN) {
+				break
+			}
+			return nil, 0, 0, err
 		}
-		return nil, 0, 0, err
+		if int(b.Index) >= len(d.maps) {
+			return nil, 0, 0, errors.New("v4l2: invalid dequeued index")
+		}
+		if b.Flags&0x40 != 0 { // V4L2_BUF_FLAG_ERROR: drop damaged sample
+			if err := d.queue(b.Index); err != nil {
+				return nil, 0, 0, err
+			}
+			continue
+		}
+		if int(b.Used) > len(d.maps[b.Index]) || int(b.Used) < (d.height-1)*d.stride+2*d.width {
+			return nil, 0, 0, errors.New("v4l2: invalid dequeued payload length")
+		}
+		if ready {
+			if err := d.queue(latest.Index); err != nil {
+				return nil, 0, 0, err
+			}
+		}
+		latest, ready = b, true
 	}
-	if int(b.Index) >= len(d.maps) {
-		return nil, 0, 0, errors.New("v4l2: invalid dequeued index")
+	if !ready {
+		return nil, 0, 0, nil
 	}
-	if b.Flags&0x40 != 0 { // V4L2_BUF_FLAG_ERROR: drop damaged sample
-		return nil, 0, 0, d.queue(b.Index)
-	}
-	src := d.maps[b.Index]
-	if int(b.Used) > len(src) || int(b.Used) < (d.height-1)*d.stride+2*d.width {
-		return nil, 0, 0, errors.New("v4l2: invalid dequeued payload length")
-	}
-	pix, fw, fh := packedRGBA(src[:b.Used], d.width, d.height, d.stride, d.uyvy, d.color, w, h)
-	return pix, fw, fh, d.queue(b.Index)
+	pix, fw, fh := packedRGBA(d.maps[latest.Index][:latest.Used], d.width, d.height, d.stride, d.uyvy, d.color, w, h)
+	return pix, fw, fh, d.queue(latest.Index)
 }
 
 func (d *Device) Release() error {

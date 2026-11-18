@@ -99,7 +99,10 @@ func TestMediaSession(t *testing.T) {
 }
 
 func TestWorkerValidatesMode(t *testing.T) {
-	for _, name := range []string{"../video1", "video2.YUYV.640x480", "video1.BAD.640x480",
+	if _, err := (Mode{Device: "video01", Format: "YUYV", Width: 640, Height: 480}).OpenRequest(false); err == nil {
+		t.Error("accepted leading zero in device index")
+	}
+	for _, name := range []string{"../video1", "video01.YUYV.640x480", "video2.YUYV.640x480", "video1.BAD.640x480",
 		"video1.YUYV.640x0", "video1.YUYV.3x2", "video1.YUYV.4098x1", "video1.YUYV.0640x480", "video1.YUYV.2x1.bad"} {
 		if _, err := parseMode(ntmediabox.OpenRequest{Name: name}, "video1"); err == nil {
 			t.Errorf("accepted %q", name)

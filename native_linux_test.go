@@ -11,6 +11,12 @@ import (
 	"nimbleterminal.dev/ntmediabox"
 )
 
+func TestServeWorkerRejectsMissingDescriptors(t *testing.T) {
+	if err := ServeWorker("video0"); err == nil {
+		t.Fatal("accepted non-helper descriptors")
+	}
+}
+
 // Set the environment explicitly to opt in to opening a physical or virtual camera.
 func TestConfinedCamera(t *testing.T) {
 	name := os.Getenv("NTCAMERA_TEST_MODE")
