@@ -1,0 +1,205 @@
+//go:build linux && !android && (amd64 || arm64)
+
+// Package v4l2 captures single-planar packed video from a borrowed V4L2 fd.
+package v4l2
+
+import (
+	"errors"
+	"fmt"
+	"unsafe"
+
+	"golang.org/x/sys/unix"
+)
+
+// These are the 64-bit asm-generic linux/videodev2.h layouts and _IOC
+// directions used by amd64 and arm64. Keep other ABIs behind their own tags.
+const (
+	videoCapture   = 1
+	memoryMmap     = 1
+	bufferCount    = 4
+	maxBufferBytes = 64 << 20
+	iocRead        = 2
+	iocWrite       = 1
+	iocRW          = iocRead | iocWrite
+)
+
+type capability struct {
+	Driver                    [16]byte
+	Card, Bus                 [32]byte
+	Version, Caps, DeviceCaps uint32
+	Reserved                  [3]uint32
+}
+
+type format struct {
+	Type, _                                                   uint32
+	Width, Height, FourCC, Field, Stride, Size                uint32
+	ColorSpace, Priv, Flags, Encoding, Quantization, Transfer uint32
+	Rest                                                      [152]byte // remaining bytes of the aligned 200-byte fmt union
+}
+
+type requestBuffers struct {
+	Count, Type, Memory, Capabilities, FlagsAndReserved uint32
+}
+
+type buffer struct {
+	Index, Type, Used, Flags, Field, _ uint32
+	Timestamp                          [2]int64
+	Timecode                           [16]byte
+	Sequence, Memory                   uint32
+	Offset                             uint64 // m union (m.offset is its first u32)
+	Length, Reserved2, RequestFD, _    uint32
+}
+
+// The structure size is embedded in each ioctl number. Fail the build if a
+// layout change would silently select a different ioctl.
+var (
+	_ [104]byte = [unsafe.Sizeof(capability{})]byte{}
+	_ [208]byte = [unsafe.Sizeof(format{})]byte{}
+	_ [20]byte  = [unsafe.Sizeof(requestBuffers{})]byte{}
+	_ [88]byte  = [unsafe.Sizeof(buffer{})]byte{}
+)
+
+func ioctl[T any](fd int, direction, number uintptr, arg *T) error {
+	request := direction<<30 | unsafe.Sizeof(*arg)<<16 | 'V'<<8 | number
+	for {
+		_, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), request, uintptr(unsafe.Pointer(arg)))
+		if errno == 0 {
+			return nil
+		}
+		if errno != unix.EINTR {
+			return fmt.Errorf("v4l2 ioctl %d: %w", number, errno)
+		}
+	}
+}
+
+type Device struct {
+	fd                    int
+	maps                  [][]byte
+	allocated, streaming  bool
+	width, height, stride int
+	uyvy                  bool
+	color                 matrix
+}
+
+func New(fd int) *Device { return &Device{fd: fd} }
+
+func (d *Device) Start(pixelFormat string, width, height int) (err error) {
+	var caps capability
+	if err := ioctl(d.fd, iocRead, 0, &caps); err != nil { // QUERYCAP
+		return err
+	}
+	flags := caps.Caps
+	if flags&0x80000000 != 0 { // DEVICE_CAPS
+		flags = caps.DeviceCaps
+	}
+	if flags&1 == 0 || flags&0x04000000 == 0 {
+		return errors.New("v4l2: single-plane streaming capture required")
+	}
+	if (pixelFormat != "YUYV" && pixelFormat != "UYVY") || width < 2 || width%2 != 0 || height < 1 || width > 4096 || height > 4096 {
+		return errors.New("v4l2: invalid packed capture mode")
+	}
+	fourcc := uint32(pixelFormat[0]) | uint32(pixelFormat[1])<<8 | uint32(pixelFormat[2])<<16 | uint32(pixelFormat[3])<<24
+	f := format{Type: videoCapture, Width: uint32(width), Height: uint32(height), FourCC: fourcc, Field: 1, Priv: 0xfeedcafe} // FIELD_NONE
+	if err := ioctl(d.fd, iocRW, 5, &f); err != nil {                                                                         // S_FMT
+		return err
+	}
+	if f.FourCC != fourcc || f.Width != uint32(width) || f.Height != uint32(height) || f.Field != 1 {
+		return fmt.Errorf("v4l2: driver did not accept progressive %s %dx%d", pixelFormat, width, height)
+	}
+	if f.Stride < f.Width*2 || uint64(f.Stride)*uint64(f.Height) > maxBufferBytes || f.Size > maxBufferBytes {
+		return errors.New("v4l2: invalid negotiated buffer dimensions")
+	}
+	// Extended pixel format fields are valid only when the driver sets priv.
+	if f.Priv != 0xfeedcafe {
+		f.Encoding, f.Quantization = 0, 0
+	}
+	d.color, err = captureMatrix(f.ColorSpace, f.Encoding, f.Quantization)
+	if err != nil {
+		return err
+	}
+	d.width, d.height, d.stride, d.uyvy = width, height, int(f.Stride), pixelFormat == "UYVY"
+
+	req := requestBuffers{Count: bufferCount, Type: videoCapture, Memory: memoryMmap}
+	if err := ioctl(d.fd, iocRW, 8, &req); err != nil { // REQBUFS
+		return err
+	}
+	d.allocated = true
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, d.Release())
+		}
+	}()
+	if req.Count < 1 || req.Count > bufferCount {
+		return errors.New("v4l2: invalid buffer count")
+	}
+	for i := range req.Count {
+		b := buffer{Index: i, Type: videoCapture, Memory: memoryMmap}
+		if err := ioctl(d.fd, iocRW, 9, &b); err != nil { // QUERYBUF
+			return err
+		}
+		if b.Length < uint32(d.stride*(height-1)+2*width) || b.Length > maxBufferBytes {
+			return errors.New("v4l2: invalid mapping length")
+		}
+		data, err := unix.Mmap(d.fd, int64(uint32(b.Offset)), int(b.Length), unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED)
+		if err != nil {
+			return err
+		}
+		d.maps = append(d.maps, data)
+		if err := d.queue(i); err != nil {
+			return err
+		}
+	}
+	kind := uint32(videoCapture)
+	if err := ioctl(d.fd, iocWrite, 18, &kind); err != nil { // STREAMON
+		return err
+	}
+	d.streaming = true
+	return nil
+}
+
+func (d *Device) queue(index uint32) error {
+	b := buffer{Index: index, Type: videoCapture, Memory: memoryMmap}
+	return ioctl(d.fd, iocRW, 15, &b) // QBUF
+}
+
+func (d *Device) Frame(w, h int) ([]byte, int, int, error) {
+	b := buffer{Type: videoCapture, Memory: memoryMmap}
+	if err := ioctl(d.fd, iocRW, 17, &b); err != nil { // DQBUF on O_NONBLOCK fd
+		if errors.Is(err, unix.EAGAIN) {
+			return nil, 0, 0, nil
+		}
+		return nil, 0, 0, err
+	}
+	if int(b.Index) >= len(d.maps) {
+		return nil, 0, 0, errors.New("v4l2: invalid dequeued index")
+	}
+	if b.Flags&0x40 != 0 { // V4L2_BUF_FLAG_ERROR: drop damaged sample
+		return nil, 0, 0, d.queue(b.Index)
+	}
+	src := d.maps[b.Index]
+	if int(b.Used) > len(src) || int(b.Used) < (d.height-1)*d.stride+2*d.width {
+		return nil, 0, 0, errors.New("v4l2: invalid dequeued payload length")
+	}
+	pix, fw, fh := packedRGBA(src[:b.Used], d.width, d.height, d.stride, d.uyvy, d.color, w, h)
+	return pix, fw, fh, d.queue(b.Index)
+}
+
+func (d *Device) Release() error {
+	var err error
+	if d.streaming {
+		kind := uint32(videoCapture)
+		err = ioctl(d.fd, iocWrite, 19, &kind) // STREAMOFF
+		d.streaming = false
+	}
+	for _, data := range d.maps {
+		err = errors.Join(err, unix.Munmap(data))
+	}
+	d.maps = nil
+	if d.allocated {
+		req := requestBuffers{Type: videoCapture, Memory: memoryMmap}
+		freeErr := ioctl(d.fd, iocRW, 8, &req)
+		d.allocated = freeErr != nil
+		err = errors.Join(err, freeErr)
+	}
+	return err
+}

@@ -1,0 +1,43 @@
+version: '3'
+
+tasks:
+  default:
+    cmds:
+      - task: build
+
+  build:
+    desc: Build the library and worker for the host
+    env:
+      CGO_ENABLED: '0'
+    cmds:
+      - go build -mod=readonly ./...
+
+  package-linux:
+    desc: Bundle the Linux worker, confinement stage, and license notices in dist/
+    cmds:
+      - sh scripts/package-linux.sh
+
+  test:
+    desc: Run the native tests with the race detector
+    cmds:
+      - go test -mod=readonly -race ./...
+
+  test-wasm:
+    desc: Run browser tests with Go's Node WASM runner
+    env:
+      GOOS: js
+      GOARCH: wasm
+    cmds:
+      - go test -mod=readonly -exec="$(go env GOROOT)/lib/wasm/go_js_wasm_exec" ./browser
+
+  ci:
+    desc: Check formatting, vet, native and browser tests, and portable builds
+    cmds:
+      - test -z "$(gofmt -l .)"
+      - go vet ./...
+      - CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go vet ./...
+      - task: test
+      - task: test-wasm
+      - task: build
+      - for: [linux/amd64, linux/arm64, darwin/arm64, windows/amd64, js/wasm]
+        cmd: CGO_ENABLED=0 GOOS={{index (splitList "/" .ITEM) 0}} GOARCH={{index (splitList "/" .ITEM) 1}} go build -mod=readonly ./...
