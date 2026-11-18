@@ -12,7 +12,11 @@ import (
 	"nimbleterminal.dev/ntmediabox"
 )
 
-func startHelper(cfg WorkerConfig, device string, onStatus func(ntmediabox.Status), onFrame func(ntmediabox.Frame)) (*ntmediabox.Client, error) {
+func startHelper(cfg WorkerConfig, mode Mode, onStatus func(ntmediabox.Status), onFrame func(ntmediabox.Frame)) (*ntmediabox.Client, error) {
+	device := mode.Device
+	if !validDevice(device) || (mode.Format != "YUYV" && mode.Format != "UYVY") {
+		return nil, errors.New("ntcamera: Linux capture requires videoN and YUYV or UYVY")
+	}
 	var worker string
 	var err error
 	if cfg.WorkerPath == "" {

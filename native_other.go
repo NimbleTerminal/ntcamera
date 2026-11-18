@@ -1,10 +1,10 @@
-//go:build !linux || android || (!amd64 && !arm64)
+//go:build (!linux || android || (!amd64 && !arm64)) && (!darwin || ios || !ntcamera_macos)
 
 package ntcamera
 
 import "nimbleterminal.dev/ntmediabox"
 
-func startHelper(WorkerConfig, string, func(ntmediabox.Status), func(ntmediabox.Frame)) (*ntmediabox.Client, error) {
+func startHelper(WorkerConfig, Mode, func(ntmediabox.Status), func(ntmediabox.Frame)) (*ntmediabox.Client, error) {
 	return nil, ErrUnsupported
 }
 

@@ -109,3 +109,18 @@ func TestWorkerValidatesMode(t *testing.T) {
 		}
 	}
 }
+
+func TestAVFoundationSelector(t *testing.T) {
+	mode := Mode{"camera.1/usb device", "BGRA", 640, 480}
+	req, err := mode.OpenRequest(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := parseMode(req, mode.Device)
+	if err != nil || got != mode {
+		t.Fatalf("round trip: %v, %v", got, err)
+	}
+	if _, err := parseMode(req, "other camera"); err == nil {
+		t.Fatal("accepted a different camera")
+	}
+}
