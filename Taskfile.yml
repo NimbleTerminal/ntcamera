@@ -24,6 +24,29 @@ tasks:
         if: '{{ne OS "darwin"}}'
       - '{{if eq OS "darwin"}}./bin/CameraLab.app/Contents/MacOS/cameralab{{else}}./bin/cameralab{{.EXE}}{{end}} {{.CLI_ARGS}}'
 
+  picker:
+    desc: Build and run the terminal camera picker
+    preconditions:
+      - sh: '{{if or (eq OS "darwin") (and (eq OS "linux") (or (eq ARCH "amd64") (eq ARCH "arm64")))}}exit 0{{else}}exit 1{{end}}'
+        msg: The native camera picker requires macOS or Linux amd64/arm64.
+    interactive: true
+    cmds:
+      - task: demo-linux-helpers
+      - cmd: sh scripts/build-macos.sh --picker
+        platforms: [darwin]
+      - cmd: CGO_ENABLED=0 go -C cmd/ntcamera build -mod=readonly -o ../../bin/ntcamera .
+        platforms: [linux]
+      - '{{if eq OS "darwin"}}./bin/NTCamera.app/Contents/MacOS/ntcamera{{else}}./bin/ntcamera{{end}} {{.CLI_ARGS}}'
+
+  picker-check:
+    desc: Test the camera picker and build both Linux targets
+    dir: cmd/ntcamera
+    cmds:
+      - go test -mod=readonly -race ./...
+      - go vet ./...
+      - for: [amd64, arm64]
+        cmd: CGO_ENABLED=0 GOOS=linux GOARCH={{.ITEM}} go build -mod=readonly -o ../../bin/ntcamera-linux-{{.ITEM}} .
+
   demo-linux-helpers:
     internal: true
     platforms: [linux/amd64, linux/arm64]
@@ -89,7 +112,7 @@ tasks:
       - python3 -m http.server 8090 --bind 127.0.0.1 --directory bin/web
 
   package-linux:
-    desc: Bundle the Linux worker, confinement stage, and license notices in bin/
+    desc: Bundle the Linux picker, worker, confinement stage, and license notices in bin/
     cmds:
       - sh scripts/package-linux.sh
 
@@ -114,6 +137,7 @@ tasks:
       - CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go vet ./...
       - task: test
       - task: test-wasm
+      - task: picker-check
       - task: demo-check
       - task: build
       - for: [linux/amd64, linux/arm64, darwin/arm64, windows/amd64, js/wasm]

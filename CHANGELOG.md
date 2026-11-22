@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add the `ntcamera` terminal picker and text listings on Linux and macOS. Linux probes the selected camera descriptor. On macOS `task picker` runs the signed AVFoundation picker using the sibling ntconfine checkout. Camera Lab now chooses a reported Linux mode near 640×480.
 - Add device-bound native sessions with validated reconfiguration and an independent initial preview size. Pause and stop now take effect while the macOS permission prompt is open.
 
 - Show the native Camera Lab preview and controls with Kitty raster graphics on supported terminals and glyphs elsewhere.

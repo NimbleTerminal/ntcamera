@@ -15,6 +15,20 @@ For the initial release, see the [v0.1.0 changelog](CHANGELOG.md#v010-2026-11-18
 | macOS | Development build of the Swift AVFoundation worker. Requires the sibling ntconfine camera policy. Live 640×480 capture verified with the built-in MacBook Pro camera on macOS 27.2. Distribution validation is pending. |
 | Windows | Future native backend. Use the browser for live capture. |
 
+### Terminal camera picker
+
+Run `task picker` from a terminal on macOS or on Linux amd64/arm64. On macOS it builds and signs `bin/NTCamera.app` using the camera-capable ntconfine checkout in `../ntconfine` (override with `NTCONFINE_DIR`), then starts the picker in that terminal. On Linux the terminal program, capture worker, and confinement stage build into `bin/` and ship together in the Linux archive. The picker uses Kitty graphics when available and terminal glyphs elsewhere. It needs no GPU.
+
+```sh
+task picker
+task picker -- --list
+task picker -- --list-modes DEVICE_ID
+```
+
+Use **↑/↓** to highlight a device and **Enter** to preview it. The picker chooses a reported mode near 640×480. **←/→** cycles modes and **m** opens the mode list. The preview shows capture size, delivered size, and measured delivery FPS. **Esc** returns to the devices and releases the camera. **Enter** retries, **r** rescans, and **q** quits. For stepwise sizes, the picker offers common preview sizes on the device's grid plus its endpoints. `--list-modes` prints the full supported grid.
+
+`ntcamera.ListDevices()` lists candidate video nodes and their system names without opening them. A Linux camera can expose additional metadata-only nodes. `ntcamera.ListModes(ctx, cfg, id)` checks a selected node using a short-lived confined worker with the inherited camera descriptor. It issues enumeration ioctls without starting acquisition. If a driver omits frame-size enumeration, the worker tries a non-streaming format negotiation with `TRY_FMT`. `ntcamera.ChooseMode` picks a supported size nearest a requested target. On macOS the signed worker uses AVFoundation to list camera names, unique IDs, and discrete BGRA sizes. Selecting a camera for preview can trigger the macOS Camera permission prompt.
+
 ### Linux capture
 
 Build the two static executables on Linux and install them beside the host, or supply absolute paths in `ntcamera.WorkerConfig`.
@@ -170,4 +184,4 @@ Neomantra Corp. licenses ntcamera’s own source under MIT. The standalone `ntca
 
 Native capture uses ntmediabox and ntconfine. Both offer AGPL-3.0-only with the NimbleTerminal Open-Source Linking Exception, or a Neomantra commercial license. The exception covers qualifying local CLI and desktop use on the end user’s own device. Hosted services and closed-source commercial products using the native stack must comply with the applicable AGPL terms or obtain a commercial license. [ntmediabox license](https://github.com/NimbleTerminal/ntmediabox/blob/v0.2.0/LICENSE) · [ntconfine license](https://github.com/NimbleTerminal/ntconfine/blob/v0.2.0/LICENSE)
 
-For native redistribution, run `GOARCH=amd64 task package-linux` or `GOARCH=arm64 task package-linux`. The archive in `bin/` includes both executables, ntcamera’s MIT license, and the dependency licenses, linking exceptions, and notices.
+For native redistribution, run `GOARCH=amd64 task package-linux` or `GOARCH=arm64 task package-linux`. The archive in `bin/` includes the picker, worker, and confinement stage, ntcamera’s MIT license, and the dependency licenses, linking exceptions, and notices.

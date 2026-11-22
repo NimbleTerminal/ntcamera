@@ -17,23 +17,28 @@ mkdir "$bundle"
 
 go build -mod=readonly -o "$bundle/ntcamera-worker" ./cmd/ntcamera-worker
 go build -mod=readonly -o "$bundle/ntconfine-stage" nimbleterminal.dev/ntconfine/cmd/ntconfine-stage
+go -C cmd/ntcamera build -mod=readonly -o "../../$bundle/ntcamera" .
 cp LICENSE "$bundle/"
 
-# Copy the texts from the same module versions used to build the binaries.
-for module in nimbleterminal.dev/ntmediabox nimbleterminal.dev/ntconfine \
-              nimbleterminal.dev/ntmediabox/pkg/mediabox nimbleterminal.dev/ntconfine/pkg/confine \
-              golang.org/x/sys; do
-    src=$(go list -mod=readonly -m -f '{{.Dir}}' "$module")
+# Use the actual Linux link inputs, including replaced modules. The picker
+# already includes the worker's ntmediabox, ntconfine and x/sys dependencies.
+go -C cmd/ntcamera list -mod=readonly -deps -f '{{with .Module}}{{.Path}} {{.Dir}}{{end}}' . > "$stage/modules"
+sort -u "$stage/modules" > "$stage/licenses"
+while read -r module src; do
+    case "$module" in
+        ""|nimbleterminal.dev/ntcamera|nimbleterminal.dev/ntcamera/cmd/ntcamera) continue ;;
+    esac
     dest="$bundle/licenses/$module"
     mkdir -p "$dest"
-    cp "$src/LICENSE" "$dest/"
-    case "$module" in
-        nimbleterminal.dev/ntmediabox|nimbleterminal.dev/ntconfine)
-            cp "$src/LICENSE-COMMERCIAL.md" "$src/THIRD_PARTY_NOTICES.md" "$dest/" ;;
-        golang.org/x/sys)
-            cp "$src/PATENTS" "$dest/" ;;
-    esac
-done
+    if [ -f "$src/LICENSE" ]; then
+        cp "$src/LICENSE" "$dest/"
+    else
+        cp "$src/LICENSE.txt" "$dest/"
+    fi
+    for notice in PATENTS LICENSE-COMMERCIAL.md NOTICE.md THIRD_PARTY_NOTICES.md; do
+        if [ -f "$src/$notice" ]; then cp "$src/$notice" "$dest/"; fi
+    done
+done < "$stage/licenses"
 
-tar -czf "$stage/$name.tar.gz" -C "$stage" "$name"
+COPYFILE_DISABLE=1 tar --format ustar -czf "$stage/$name.tar.gz" -C "$stage" "$name"
 mv "$stage/$name.tar.gz" "bin/$name.tar.gz"
