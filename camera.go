@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"image"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -95,23 +96,94 @@ func parseMode(req ntmediabox.OpenRequest, device string) (Mode, error) {
 // onStatus. Callbacks run on the client reader goroutine and must not block.
 // Close the returned client to terminate and reap the helper.
 func Start(cfg WorkerConfig, mode Mode, onStatus func(ntmediabox.Status), onFrame func(ntmediabox.Frame)) (*ntmediabox.Client, error) {
+	return startClient(cfg, mode, image.Pt(mode.Width, mode.Height), onStatus, onFrame)
+}
+
+// Session controls one native camera. Its device and backend are fixed for its lifetime.
+type Session struct {
+	client       *ntmediabox.Client
+	device       string
+	avfoundation bool
+}
+
+// StartSession selects an exact acquisition mode and bounds the very first output
+// frame to output (pixels). An empty point uses capture size. As with Start,
+// mode negotiation is asynchronous and callbacks must return promptly.
+func StartSession(cfg WorkerConfig, mode Mode, output image.Point, onStatus func(ntmediabox.Status), onFrame func(ntmediabox.Frame)) (*Session, error) {
+	if output == (image.Point{}) {
+		output = image.Pt(mode.Width, mode.Height)
+	}
+	client, err := startClient(cfg, mode, output, onStatus, onFrame)
+	if err != nil {
+		return nil, err
+	}
+	return &Session{client: client, device: mode.Device, avfoundation: mode.Format == "BGRA"}, nil
+}
+
+// Reconfigure starts another mode on the same camera, preserving the output box.
+// Invalid requests return locally and leave the stream running. If the driver
+// rejects a valid request, capture stops and onStatus reports Failed. Submit a
+// supported mode to recover. Discard callbacks from older generations.
+func (s *Session) Reconfigure(format string, width, height int) error {
+	if (format == "BGRA") != s.avfoundation {
+		return errors.New("ntcamera: format belongs to another backend")
+	}
+	req, err := (Mode{s.device, format, width, height}).OpenRequest(true)
+	if err != nil {
+		return err
+	}
+	return s.client.OpenMedia(req)
+}
+
+// Gen identifies the latest requested configuration.
+func (s *Session) Gen() uint64 { return s.client.Gen() }
+
+// Dead closes when the helper connection ends.
+func (s *Session) Dead() <-chan struct{} { return s.client.Dead() }
+
+// Err returns the reason for a terminated connection.
+func (s *Session) Err() error { return s.client.Err() }
+
+// Close releases the device and reaps the worker.
+func (s *Session) Close() error { return s.client.Close() }
+
+// Pause releases the streaming resources and keeps the selected mode.
+func (s *Session) Pause() error { return s.client.Pause() }
+
+// Play resumes the selected mode.
+func (s *Session) Play() error { return s.client.Play() }
+
+// Stop unloads the mode while retaining the authorized device.
+func (s *Session) Stop() error { return s.client.Stop() }
+
+// Resize changes the bounding box for delivered frames.
+func (s *Session) Resize(w, h int) error { return s.client.Resize(w, h) }
+
+func startClient(cfg WorkerConfig, mode Mode, output image.Point, onStatus func(ntmediabox.Status), onFrame func(ntmediabox.Frame)) (*ntmediabox.Client, error) {
 	req, err := mode.OpenRequest(true)
 	if err != nil {
 		return nil, err
+	}
+	if output.X < 1 || output.Y < 1 || output.X > ntmediabox.MaxFrameSide || output.Y > ntmediabox.MaxFrameSide {
+		return nil, errors.New("ntcamera: invalid output dimensions")
 	}
 	client, err := startHelper(cfg, mode, onStatus, onFrame)
 	if err != nil {
 		return nil, err
 	}
-	if err = client.Handshake(cameraKind); err == nil {
-		err = client.Resize(mode.Width, mode.Height)
-	}
-	if err == nil {
-		err = client.OpenMedia(req)
-	}
-	if err != nil {
+	if err = initializeClient(client, output, req); err != nil {
 		client.Close()
 		return nil, err
 	}
 	return client, nil
+}
+
+func initializeClient(client *ntmediabox.Client, output image.Point, req ntmediabox.OpenRequest) error {
+	if err := client.Handshake(cameraKind); err != nil {
+		return err
+	}
+	if err := client.Resize(output.X, output.Y); err != nil {
+		return err
+	}
+	return client.OpenMedia(req)
 }

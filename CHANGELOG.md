@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add device-bound native sessions with validated reconfiguration and an independent initial preview size. Pause and stop now take effect while the macOS permission prompt is open.
+
 - Show the native Camera Lab preview and controls with Kitty raster graphics on supported terminals and glyphs elsewhere.
 - Add a CLI-built macOS Camera Lab development bundle with a Swift AVFoundation worker. The build uses the camera policy from the sibling ntconfine checkout. Run `task test-macos-worker` to check the signed worker or `task test-macos-camera` for the live hardware check.
 - Fix native macOS camera discovery after permission is granted and request the selected dimensions on the AVFoundation output. Verified two 640×480 RGBA frames from the built-in MacBook Pro camera.

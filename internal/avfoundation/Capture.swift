@@ -5,6 +5,7 @@ import Foundation
 private final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     let selector: String
     var selectedID: String?
+    private var requestedPermission = false
     var session: AVCaptureSession?
     private let samples = DispatchQueue(label: "dev.nimbleterminal.camera.samples")
     private let lock = NSLock()
@@ -13,12 +14,14 @@ private final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
     init(_ selector: String) { self.selector = selector }
 
     func start(width: Int, height: Int) -> Int32 {
-        stop()
         if AVCaptureDevice.authorizationStatus(for: .video) == .notDetermined {
-            let reply = DispatchSemaphore(value: 0)
-            AVCaptureDevice.requestAccess(for: .video) { _ in reply.signal() }
-            if reply.wait(timeout: .now() + 60) == .timedOut { return 1 }
+            if !requestedPermission {
+                requestedPermission = true
+                AVCaptureDevice.requestAccess(for: .video) { _ in }
+            }
+            return 1
         }
+        requestedPermission = false
         guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized else { return 2 }
         let camera: AVCaptureDevice?
         if let id = selectedID {

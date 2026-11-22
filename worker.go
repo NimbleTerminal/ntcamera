@@ -35,6 +35,9 @@ func serve(conn io.ReadWriter, device string, cam capture) error {
 }
 
 func (d *decoder) Load(req ntmediabox.OpenRequest) error {
+	// A raw media open advances the protocol generation, even if rejected.
+	// Stop the previous stream so its frames cannot be mislabeled. Session
+	// validates reconfiguration on the host before sending an open.
 	if err := d.Unload(); err != nil {
 		return err
 	}
@@ -50,26 +53,42 @@ func (d *decoder) Load(req ntmediabox.OpenRequest) error {
 }
 
 func (d *decoder) Play() error {
-	if d.state == ntmediabox.Playing {
+	if d.state == ntmediabox.Playing || d.state == ntmediabox.Loading {
 		return nil
 	}
 	if d.state != ntmediabox.Paused {
 		return errors.New("ntcamera: open a capture mode before playing")
 	}
+	return d.start()
+}
+
+// The AVFoundation worker retries authorization on the serial status tick.
+// No goroutine or permission callback can start capture after pause or stop.
+var errPermissionPending = errors.New("ntcamera: waiting for camera permission")
+
+func (d *decoder) start() error {
 	if err := d.camera.Start(d.mode.Format, d.mode.Width, d.mode.Height); err != nil {
+		if errors.Is(err, errPermissionPending) {
+			d.state = ntmediabox.Loading
+			return nil
+		}
 		d.state = ntmediabox.Failed
-		return err
+		return errors.Join(err, d.camera.Release())
 	}
 	d.state = ntmediabox.Playing
 	return nil
 }
 
 func (d *decoder) Pause() error {
-	if d.state != ntmediabox.Playing {
+	if d.state != ntmediabox.Playing && d.state != ntmediabox.Loading {
 		return nil
 	}
+	if err := d.camera.Release(); err != nil {
+		d.state = ntmediabox.Failed
+		return err
+	}
 	d.state = ntmediabox.Paused
-	return d.camera.Release()
+	return nil
 }
 
 func (d *decoder) Frame(w, h int) ([]byte, int, int, error) {
@@ -85,12 +104,20 @@ func (d *decoder) Frame(w, h int) ([]byte, int, int, error) {
 }
 
 func (d *decoder) Status() (ntmediabox.Status, error) {
-	return ntmediabox.Status{State: d.state}, nil
+	var err error
+	if d.state == ntmediabox.Loading {
+		err = d.start()
+	}
+	return ntmediabox.Status{State: d.state}, err
 }
 
 func (d *decoder) Unload() error {
 	d.mode, d.state = Mode{}, ntmediabox.Idle
-	return d.camera.Release()
+	if err := d.camera.Release(); err != nil {
+		d.state = ntmediabox.Failed
+		return err
+	}
+	return nil
 }
 
 func (d *decoder) Close() error { return d.Unload() }

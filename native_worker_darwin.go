@@ -18,6 +18,7 @@ import "C"
 
 import (
 	"errors"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
@@ -26,8 +27,9 @@ import (
 )
 
 type avCamera struct {
-	ptr           unsafe.Pointer
-	width, height int
+	ptr                unsafe.Pointer
+	width, height      int
+	permissionDeadline time.Time
 }
 
 // ServeWorker serves video from AVFoundation over the inherited media socket.
@@ -54,10 +56,17 @@ func (c *avCamera) Start(format string, width, height int) error {
 	}
 	switch C.ntcam_start(c.ptr, C.int32_t(width), C.int32_t(height)) {
 	case 0:
+		c.permissionDeadline = time.Time{}
 		c.width, c.height = width, height
 		return nil
 	case 1:
-		return errors.New("camera permission request timed out")
+		if c.permissionDeadline.IsZero() {
+			c.permissionDeadline = time.Now().Add(time.Minute)
+		}
+		if time.Now().After(c.permissionDeadline) {
+			return errors.New("camera permission request timed out")
+		}
+		return errPermissionPending
 	case 2:
 		return errors.New("camera permission denied or restricted by macOS")
 	case 3:
@@ -69,7 +78,11 @@ func (c *avCamera) Start(format string, width, height int) error {
 	}
 }
 
-func (c *avCamera) Release() error { C.ntcam_stop(c.ptr); return nil }
+func (c *avCamera) Release() error {
+	c.permissionDeadline = time.Time{}
+	C.ntcam_stop(c.ptr)
+	return nil
+}
 
 func (c *avCamera) Frame(boxW, boxH int) ([]byte, int, int, error) {
 	var data unsafe.Pointer
