@@ -15,8 +15,11 @@ if [ ! -d "$confine/pkg/confine" ]; then
     exit 1
 fi
 confine=$(cd "$confine" && pwd)
-(cd "$build" && GOWORK=off go work init "$root" "$root/examples/cameralab" "$confine" "$confine/pkg/confine")
+(cd "$build" && GOWORK=off go work init "$root" "$root/examples/cameralab")
 export GOWORK="$build/go.work"
+# Resolve every requested version locally, including unpublished nested-module tags.
+go work edit "-replace=nimbleterminal.dev/ntconfine=$confine" \
+    "-replace=nimbleterminal.dev/ntconfine/pkg/confine=$confine/pkg/confine"
 xcrun swiftc -parse-as-library -O -emit-library -static \
     -module-name NTCameraCapture internal/avfoundation/Capture.swift -o "$build/libNTCameraCapture.a"
 swiftc=$(xcrun --find swiftc)
@@ -33,5 +36,5 @@ codesign --verify --deep --strict "$contents/.."
 
 if [ "${1:-}" = "--check-worker" ]; then
     NTCAMERA_TEST_WORKER="$contents/MacOS/ntcamera-worker" go test -mod=readonly -tags ntcamera_macos \
-        -run '^TestMacWorkerPaused$' -count=1 -v .
+        -run '^TestMacWorker(Paused|Discovery)$' -count=1 -v .
 fi

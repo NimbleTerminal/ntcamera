@@ -4,3 +4,6 @@ package ntcamera
 
 // ServeWorker requires the worker build containing the AVFoundation backend.
 func ServeWorker(string) error { return ErrUnsupported }
+
+// ServeModeProbe requires the AVFoundation worker build.
+func ServeModeProbe(string) error { return ErrUnsupported }

@@ -6,6 +6,7 @@ package ntcamera
 #cgo LDFLAGS: -lNTCameraCapture -L/usr/lib/swift -framework AVFoundation -framework CoreMedia -framework CoreVideo -framework Foundation
 #include <stdint.h>
 #include <stdlib.h>
+char *ntcam_discover(const char *id);
 void *ntcam_create(const char *id);
 int32_t ntcam_start(void *cam, int32_t width, int32_t height);
 void ntcam_stop(void *cam);
@@ -18,6 +19,7 @@ import "C"
 
 import (
 	"errors"
+	"io"
 	"time"
 	"unsafe"
 
@@ -37,9 +39,8 @@ func ServeWorker(device string) error {
 	if _, err := (Mode{device, "BGRA", 640, 480}).OpenRequest(true); err != nil {
 		return err
 	}
-	kind, err := unix.GetsockoptInt(3, unix.SOL_SOCKET, unix.SO_TYPE)
-	if err != nil || kind != unix.SOCK_STREAM {
-		return errors.New("ntcamera: missing worker socket")
+	if err := checkWorkerSocket(); err != nil {
+		return err
 	}
 	id := C.CString(device)
 	defer C.free(unsafe.Pointer(id))
@@ -103,4 +104,33 @@ func (c *avCamera) Frame(boxW, boxH int) ([]byte, int, int, error) {
 	}
 	src := unsafe.Slice((*byte)(data), int(stride)*c.height)
 	return avfoundation.RGBA(src, c.width, c.height, int(stride), boxW, boxH)
+}
+
+func checkWorkerSocket() error {
+	kind, err := unix.GetsockoptInt(3, unix.SOL_SOCKET, unix.SO_TYPE)
+	if err != nil || kind != unix.SOCK_STREAM {
+		return errors.New("ntcamera: missing worker socket")
+	}
+	return nil
+}
+
+// ServeModeProbe writes device names (empty selector) or sizes to the host.
+func ServeModeProbe(device string) error {
+	if err := checkWorkerSocket(); err != nil {
+		return err
+	}
+	var id *C.char
+	if device != "" {
+		id = C.CString(device)
+		defer C.free(unsafe.Pointer(id))
+	}
+	result := C.ntcam_discover(id)
+	if result == nil {
+		return errors.New("AVFoundation discovery failed")
+	}
+	defer C.free(unsafe.Pointer(result))
+	conn := ntmediabox.WorkerConn()
+	defer conn.Close()
+	_, err := io.WriteString(conn, C.GoString(result))
+	return err
 }

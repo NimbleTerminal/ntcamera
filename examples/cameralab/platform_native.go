@@ -25,8 +25,21 @@ func capture(ctx context.Context, device string, frame func(*image.RGBA)) error 
 	if device == "" {
 		device = defaultDevice
 	}
+	mode := ntcamera.Mode{Device: device, Format: format, Width: 640, Height: 480}
+	box := image.Pt(640, 480)
+	if runtime.GOOS == "linux" {
+		ranges, err := ntcamera.ListModes(ctx, ntcamera.WorkerConfig{}, device)
+		if err != nil {
+			return err
+		}
+		// Drivers may support exact S_FMT requests without reporting sizes.
+		// Keep the original explicit mode as a fallback for those drivers.
+		if chosen, ok := ntcamera.ChooseMode(device, ranges, box); ok {
+			mode = chosen
+		}
+	}
 	failed := make(chan error, 1)
-	c, err := ntcamera.Start(ntcamera.WorkerConfig{}, ntcamera.Mode{Device: device, Format: format, Width: 640, Height: 480}, func(s ntmediabox.Status) {
+	c, err := ntcamera.StartSession(ntcamera.WorkerConfig{}, mode, box, func(s ntmediabox.Status) {
 		if s.State == ntmediabox.Failed {
 			select {
 			case failed <- errors.New(s.Err):

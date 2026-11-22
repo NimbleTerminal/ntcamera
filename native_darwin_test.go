@@ -3,6 +3,8 @@
 package ntcamera
 
 import (
+	"context"
+	"image"
 	"os"
 	"testing"
 	"time"
@@ -47,6 +49,35 @@ func TestMacWorkerPaused(t *testing.T) {
 			t.Fatalf("worker exited: %v", c.Err())
 		case <-timeout:
 			t.Fatal("worker did not acknowledge paused capture mode")
+		}
+	}
+}
+
+// Device and format discovery exercise the signed worker without starting video.
+func TestMacWorkerDiscovery(t *testing.T) {
+	path := os.Getenv("NTCAMERA_TEST_WORKER")
+	if path == "" {
+		t.Skip("set NTCAMERA_TEST_WORKER to a signed macOS worker")
+	}
+	cfg := WorkerConfig{WorkerPath: path}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	reply, err := probeAVFoundation(ctx, cfg, "--list-devices", "avfoundation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reply.Devices) == 0 {
+		return
+	}
+	d := reply.Devices[0]
+	modes, err := ListModes(ctx, cfg, d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(modes) > 0 {
+		mode, ok := ChooseMode(d.ID, modes, image.Pt(640, 480))
+		if !ok || mode.Format != "BGRA" {
+			t.Fatalf("invalid AVFoundation choice: %+v", mode)
 		}
 	}
 }

@@ -17,6 +17,20 @@ func startHelper(cfg WorkerConfig, mode Mode, onStatus func(ntmediabox.Status), 
 	if !validDevice(device) || (mode.Format != "YUYV" && mode.Format != "UYVY") {
 		return nil, errors.New("ntcamera: Linux capture requires videoN and YUYV or UYVY")
 	}
+	cfgHelper, file, err := cameraHelperConfig(cfg, device)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	client, _, err := ntmediabox.StartMediaHelper(cfgHelper, onStatus, onFrame)
+	return client, err
+}
+
+func cameraHelperConfig(cfg WorkerConfig, device string) (ntmediabox.HelperConfig, *os.File, error) {
+	var config ntmediabox.HelperConfig
+	if !validDevice(device) {
+		return config, nil, errors.New("ntcamera: expected a bare videoN device name")
+	}
 	var worker string
 	var err error
 	if cfg.WorkerPath == "" {
@@ -25,25 +39,25 @@ func startHelper(cfg WorkerConfig, mode Mode, onStatus func(ntmediabox.Status), 
 		worker, err = ntmediabox.VerifyBinary(cfg.WorkerPath)
 	}
 	if err != nil {
-		return nil, err
+		return config, nil, err
 	}
 
-	path := "/dev/" + device // Start validated the bare name.
+	path := "/dev/" + device
 	fd, err := unix.Open(path, unix.O_RDWR|unix.O_NONBLOCK|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NOCTTY, 0)
 	if err != nil {
-		return nil, &os.PathError{Op: "open", Path: path, Err: err}
+		return config, nil, &os.PathError{Op: "open", Path: path, Err: err}
 	}
 	file := os.NewFile(uintptr(fd), path)
-	defer file.Close()
+
 	if err := checkVideoDevice(fd, path); err != nil {
-		return nil, err
+		file.Close()
+		return config, nil, err
 	}
-	client, _, err := ntmediabox.StartMediaHelper(ntmediabox.HelperConfig{
+	return ntmediabox.HelperConfig{
 		Policy:     ntmediabox.Policy{ExecPaths: []string{worker}},
 		WorkerPath: worker, WorkerArgs: []string{device}, StagePath: cfg.StagePath,
 		ExtraFiles: []*os.File{file},
-	}, onStatus, onFrame)
-	return client, err
+	}, file, nil
 }
 
 func checkVideoDevice(fd int, name string) error {
@@ -60,6 +74,13 @@ func checkVideoDevice(fd int, name string) error {
 // ServeWorker runs the dedicated helper on the descriptors from Start.
 // device is a protocol identifier for fd 4, never a path opened by the worker.
 func ServeWorker(device string) error {
+	return serveDevice(device, false)
+}
+
+// ServeModeProbe writes the supported modes for the inherited device to the host.
+func ServeModeProbe(device string) error { return serveDevice(device, true) }
+
+func serveDevice(device string, probe bool) error {
 	if !validDevice(device) {
 		return errors.New("ntcamera: invalid worker device name")
 	}
@@ -84,5 +105,9 @@ func ServeWorker(device string) error {
 	}
 	conn := ntmediabox.WorkerConn()
 	defer conn.Close()
-	return serve(conn, device, v4l2.New(deviceFD))
+	cam := v4l2.New(deviceFD)
+	if probe {
+		return writeModes(conn, cam)
+	}
+	return serve(conn, device, cam)
 }

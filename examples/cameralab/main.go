@@ -8,6 +8,7 @@ import (
 	"image"
 	"image/color"
 	"os"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -385,15 +386,29 @@ func main() {
 func checkCamera(device string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	var count atomic.Int32
+	var count int // Capture delivers callbacks serially.
+	received := make(chan image.Point, 1)
 	err := capture(ctx, device, func(frame *image.RGBA) {
-		if frame.Rect.Dx() == 640 && frame.Rect.Dy() == 480 && count.Add(1) == 2 {
+		size := frame.Bounds().Size()
+		if size.X < 1 || size.Y < 1 || size.X > 640 || size.Y > 480 {
+			return
+		}
+		if runtime.GOOS == "darwin" && size != image.Pt(640, 480) {
+			return
+		}
+		count++
+		if count == 2 {
+			received <- size
 			cancel()
 		}
 	})
-	if count.Load() >= 2 && errors.Is(err, context.Canceled) {
-		fmt.Println("Received two 640×480 RGBA frames from the confined camera worker.")
-		return nil
+	if errors.Is(err, context.Canceled) {
+		select {
+		case size := <-received:
+			fmt.Printf("Received two %d×%d RGBA frames from the confined camera worker.\n", size.X, size.Y)
+			return nil
+		default:
+		}
 	}
 	return err
 }

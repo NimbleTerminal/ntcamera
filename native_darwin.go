@@ -4,6 +4,7 @@ package ntcamera
 
 import (
 	"errors"
+
 	"nimbleterminal.dev/ntmediabox"
 )
 
@@ -11,6 +12,15 @@ func startHelper(cfg WorkerConfig, mode Mode, onStatus func(ntmediabox.Status), 
 	if mode.Format != "BGRA" {
 		return nil, errors.New("ntcamera: macOS capture requires BGRA")
 	}
+	config, err := macHelperConfig(cfg, mode.Device)
+	if err != nil {
+		return nil, err
+	}
+	client, _, err := ntmediabox.StartMediaHelper(config, onStatus, onFrame)
+	return client, err
+}
+
+func macHelperConfig(cfg WorkerConfig, args ...string) (ntmediabox.HelperConfig, error) {
 	var worker string
 	var err error
 	if cfg.WorkerPath == "" {
@@ -19,11 +29,10 @@ func startHelper(cfg WorkerConfig, mode Mode, onStatus func(ntmediabox.Status), 
 		worker, err = ntmediabox.VerifyBinary(cfg.WorkerPath)
 	}
 	if err != nil {
-		return nil, err
+		return ntmediabox.HelperConfig{}, err
 	}
-	client, _, err := ntmediabox.StartMediaHelper(ntmediabox.HelperConfig{
-		WorkerPath: worker, WorkerArgs: []string{mode.Device}, Dir: "/System/Library",
+	return ntmediabox.HelperConfig{
+		WorkerPath: worker, WorkerArgs: args, Dir: "/System/Library",
 		Policy: ntmediabox.Policy{ExecPaths: []string{worker}, ReadPaths: []string{"/System/Library", "/usr/lib"}, Camera: true},
-	}, onStatus, onFrame)
-	return client, err
+	}, nil
 }

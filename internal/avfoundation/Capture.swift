@@ -161,3 +161,41 @@ public func returnBuffer(_ ptr: UnsafeMutableRawPointer) {
     let image = Unmanaged<CVPixelBuffer>.fromOpaque(ptr).takeRetainedValue()
     CVPixelBufferUnlockBaseAddress(image, .readOnly)
 }
+
+// A nil selector lists devices. A supplied selector lists its unique sizes.
+// Both queries run in the worker and leave the capture session unopened.
+@_cdecl("ntcam_discover")
+public func discover(_ selector: UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>? {
+    autoreleasepool {
+        let reply: [String: Any]
+        if let selector {
+            let id = String(cString: selector)
+            let device = id == "default" ? AVCaptureDevice.default(for: .video) : AVCaptureDevice(uniqueID: id)
+            if let device, device.hasMediaType(.video) {
+                var seen = Set<UInt64>()
+                let sizes = device.formats.compactMap { format -> [String: Int32]? in
+                    let size = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+                    guard size.width > 0, size.height > 0 else { return nil }
+                    let key = UInt64(size.width) << 32 | UInt64(size.height)
+                    guard seen.insert(key).inserted else { return nil }
+                    return ["X": size.width, "Y": size.height]
+                }
+                reply = ["Sizes": sizes]
+            } else {
+                reply = ["Error": "The selected camera is unavailable. Reconnect it and rescan."]
+            }
+        } else {
+            var types: [AVCaptureDevice.DeviceType] = [.builtInWideAngleCamera]
+            if #available(macOS 14.0, *) {
+                types += [.external, .continuityCamera]
+            } else {
+                types.append(.externalUnknown)
+            }
+            let cameras = AVCaptureDevice.DiscoverySession(deviceTypes: types, mediaType: .video, position: .unspecified).devices
+            reply = ["Devices": cameras.map { ["ID": $0.uniqueID, "Name": $0.localizedName] }]
+        }
+        guard let json = try? JSONSerialization.data(withJSONObject: reply),
+              let string = String(data: json, encoding: .utf8) else { return nil }
+        return strdup(string)
+    }
+}
