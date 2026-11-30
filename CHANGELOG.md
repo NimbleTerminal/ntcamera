@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add `Facing` and `FrameRate` to `browser.Options` to prefer a front or rear camera and a capture rate. Add `Camera.Settings` to report the size, rate, facing, device ID and label the browser gave, and `Camera.Video` to return the playing video element.
 - `Session.Reconfigure` no longer turns on a paused or stopped camera. The new mode loads paused. Call `Play` to start it.
 - Add `Session.State` and `Session.Failure` for a camera indicator, and `StatusError` to turn a failed status into an error. Failures match `ErrPermissionDenied`, `ErrPermissionTimeout`, or `ErrDeviceUnavailable` with `errors.Is` on Linux and macOS.
 - `browser.Open` returns a `*browser.Error` that matches `browser.ErrPermissionDenied` or `browser.ErrDeviceUnavailable`. Add `Camera.State` to report a live, muted, or ended camera.

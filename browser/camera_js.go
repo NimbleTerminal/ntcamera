@@ -18,11 +18,57 @@ import (
 	"time"
 )
 
+// Facing says which way a camera points.
+type Facing int
+
+const (
+	// FacingAny leaves the choice to the browser, or reports a camera that
+	// does not say which way it points.
+	FacingAny Facing = iota
+	// FacingUser is the front camera, pointing at the person holding the
+	// device.
+	FacingUser
+	// FacingEnvironment is the rear camera.
+	FacingEnvironment
+)
+
+func (f Facing) String() string {
+	switch f {
+	case FacingUser:
+		return "user"
+	case FacingEnvironment:
+		return "environment"
+	}
+	return "any"
+}
+
 // Options requests a video device and bounds both dimensions of returned frames.
-// An empty DeviceID selects the browser default. Width and Height are required.
+// Width and Height are required. They are also the capture size asked of the
+// camera. Facing, Width, Height and FrameRate are preferences: the browser
+// picks the nearest camera and mode, and Settings reports what it gave.
 type Options struct {
-	DeviceID      string
+	// DeviceID selects exactly one camera. Empty leaves the choice to
+	// Facing, or to the browser default.
+	DeviceID string
+	// Facing prefers the front or the rear camera.
+	Facing        Facing
 	Width, Height int
+	// FrameRate prefers a capture rate in frames a second. Zero leaves it
+	// to the browser.
+	FrameRate float64
+}
+
+// Settings is what the browser is delivering now. A phone changes Width and
+// Height when it is rotated, so read Settings again when the size matters.
+type Settings struct {
+	// Width and Height are the size of the camera picture before Options
+	// bounds it. Zero until the first picture arrives.
+	Width, Height int
+	// FrameRate is zero when the browser does not report it.
+	FrameRate float64
+	Facing    Facing
+	// DeviceID and Label name the camera. Label is for display.
+	DeviceID, Label string
 }
 
 // TimeKind says which moment a Sample's Time records.
@@ -133,6 +179,58 @@ func (c *Camera) State() (state State) {
 	return state
 }
 
+// Settings reads what the browser is delivering. It is zero after Close.
+func (c *Camera) Settings() (s Settings) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var err error
+	defer func() {
+		if err != nil {
+			s = Settings{}
+		}
+	}()
+	defer catchJS(&err)
+	if c.closed {
+		return s
+	}
+	if tracks := c.stream.Call("getTracks"); tracks.Length() > 0 {
+		track := tracks.Index(0)
+		s.Label = text(track.Get("label"))
+		if track.Get("getSettings").Type() == js.TypeFunction {
+			given := track.Call("getSettings")
+			width, _ := number(given.Get("width"))
+			height, _ := number(given.Get("height"))
+			s.Width, s.Height = int(width), int(height)
+			s.FrameRate, _ = number(given.Get("frameRate"))
+			s.DeviceID = text(given.Get("deviceId"))
+			switch text(given.Get("facingMode")) {
+			case "user":
+				s.Facing = FacingUser
+			case "environment":
+				s.Facing = FacingEnvironment
+			}
+		}
+	}
+	// The element reports a rotated picture before the track settings do.
+	if w, h := c.video.Get("videoWidth"), c.video.Get("videoHeight"); w.Type() == js.TypeNumber && h.Type() == js.TypeNumber && w.Int() > 0 && h.Int() > 0 {
+		s.Width, s.Height = w.Int(), h.Int()
+	}
+	return s
+}
+
+// Video returns the element that plays the camera, for code that hands it to
+// the browser directly, such as a GPU texture upload. It is not attached to
+// the document. Camera owns it: do not change its source or pause it. After
+// Close it shows nothing.
+func (c *Camera) Video() js.Value { return c.video }
+
+func text(v js.Value) string {
+	if v.Type() != js.TypeString {
+		return ""
+	}
+	return v.String()
+}
+
 type sampled struct {
 	sample Sample
 	err    error
@@ -197,6 +295,12 @@ func Open(ctx context.Context, opts Options) (camera *Camera, err error) {
 	constraints := map[string]any{"width": opts.Width, "height": opts.Height}
 	if opts.DeviceID != "" {
 		constraints["deviceId"] = map[string]any{"exact": opts.DeviceID}
+	}
+	if opts.Facing != FacingAny {
+		constraints["facingMode"] = opts.Facing.String()
+	}
+	if opts.FrameRate > 0 {
+		constraints["frameRate"] = opts.FrameRate
 	}
 	promise := nav.Get("mediaDevices").Call("getUserMedia", map[string]any{"video": constraints, "audio": false})
 	stream, err := await(ctx, promise, stopTracks)

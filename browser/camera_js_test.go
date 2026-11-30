@@ -16,7 +16,9 @@ func installMock(frameCallbacks bool) js.Value {
 	return js.Global().Call("eval", `(frameCallbacks => {
 		const nav = globalThis.navigator ??= {};
 		const mock = {stops: 0, cancelled: 0, pending: null};
-		const track = {readyState: "live", muted: false, stop: () => mock.stops++};
+		const track = {readyState: "live", muted: false, label: "Mock Camera", stop: () => mock.stops++};
+		mock.settings = {width: 8, height: 4, frameRate: 30, facingMode: "user", deviceId: "selected"};
+		track.getSettings = () => mock.settings;
 		mock.track = track;
 		const stream = {active: true, getTracks: () => [track]};
 		mock.stream = stream;
@@ -37,7 +39,8 @@ func installMock(frameCallbacks bool) js.Value {
 		const canvas = {width: 0, height: 0, getContext: () => graphics};
 		globalThis.document = {createElement: tag => tag === "video" ? video : canvas};
 		nav.mediaDevices = {getUserMedia: opts => {
-			if (opts.audio !== false || opts.video.deviceId.exact !== "selected") throw Error("bad constraints");
+			mock.constraints = opts;
+			if (opts.audio !== false || (opts.video.deviceId && opts.video.deviceId.exact !== "selected")) throw Error("bad constraints");
 			if (mock.reject) return Promise.reject(Object.assign(new Error("refused"), {name: mock.reject}));
 			return mock.delay ? new Promise(resolve => mock.resolve = resolve) : Promise.resolve(stream);
 		}};
@@ -97,6 +100,9 @@ func TestBrowserCapture(t *testing.T) {
 	c, err := Open(context.Background(), opts)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if got := mock.Get("constraints").Get("video"); got.Get("deviceId").Get("exact").String() != "selected" || got.Get("facingMode").Truthy() || got.Get("frameRate").Truthy() {
+		t.Fatal("constraints for an exact device")
 	}
 	img, err := c.Frame()
 	if err != nil || img == nil || img.Rect.Dx() != 4 || img.Rect.Dy() != 2 || img.Pix[0] != 255 {
@@ -248,6 +254,68 @@ func TestNextCountsFramesMissedWhileItPolled(t *testing.T) {
 	present(10)
 	if s := await1(t, done); s.Dropped != 7 || s.Presented != 10 {
 		t.Fatalf("dropped %d at frame %d, want 7 at 10", s.Dropped, s.Presented)
+	}
+}
+
+func TestOpenAsksForFacingAndFrameRate(t *testing.T) {
+	mock := installMock(false)
+	c, err := Open(context.Background(), Options{Facing: FacingUser, Width: 1280, Height: 720, FrameRate: 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	video := mock.Get("constraints").Get("video")
+	if video.Get("deviceId").Truthy() {
+		t.Fatal("asked for a device by ID")
+	}
+	// Bare values are ideals: the browser picks the nearest camera and mode
+	// and never refuses for want of an exact match.
+	if got := video.Get("facingMode"); got.Type() != js.TypeString || got.String() != "user" {
+		t.Fatalf("facingMode %v", got)
+	}
+	if video.Get("width").Int() != 1280 || video.Get("height").Int() != 720 || video.Get("frameRate").Float() != 30 {
+		t.Fatal("ideal size and rate")
+	}
+	mock = installMock(false)
+	rear, err := Open(context.Background(), Options{Facing: FacingEnvironment, Width: 4, Height: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rear.Close()
+	video = mock.Get("constraints").Get("video")
+	if got := video.Get("facingMode"); got.Type() != js.TypeString || got.String() != "environment" || video.Get("frameRate").Truthy() {
+		t.Fatalf("rear camera constraints: facingMode %v", got)
+	}
+}
+
+func TestSettingsReportWhatTheBrowserGave(t *testing.T) {
+	c, mock := openMock(t, false)
+	want := Settings{Width: 8, Height: 4, FrameRate: 30, Facing: FacingUser, DeviceID: "selected", Label: "Mock Camera"}
+	if got := c.Settings(); got != want {
+		t.Fatalf("settings %+v, want %+v", got, want)
+	}
+	// A phone turned on its side delivers a different picture mid-stream.
+	// The video element knows the new size before the track settings do.
+	mock.Get("video").Set("videoWidth", 4)
+	mock.Get("video").Set("videoHeight", 8)
+	mock.Get("settings").Set("facingMode", "environment")
+	if got := c.Settings(); got.Width != 4 || got.Height != 8 || got.Facing != FacingEnvironment {
+		t.Fatalf("after a size change %+v", got)
+	}
+	mock.Get("settings").Set("facingMode", js.Undefined())
+	if got := c.Settings(); got.Facing != FacingAny {
+		t.Fatalf("unreported facing %v", got.Facing)
+	}
+	c.Close()
+	if got := c.Settings(); got != (Settings{}) {
+		t.Fatalf("closed camera %+v", got)
+	}
+}
+
+func TestVideoIsTheElementThatPlaysTheCamera(t *testing.T) {
+	c, mock := openMock(t, false)
+	if !c.Video().Equal(mock.Get("video")) {
+		t.Fatal("Video is not the playing element")
 	}
 }
 
