@@ -212,6 +212,17 @@ byId("copy").addEventListener("click", async () => {
 
 // The report goes to the machine that served this page and nowhere else.
 async function send() {
+  const button = byId("send");
+  if (button.disabled) return;
+  button.disabled = true;
+  try {
+    await post();
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function post() {
   const report = {when: new Date().toISOString(), userAgent: navigator.userAgent, homeScreenApp: standalone(), lines};
   try {
     const response = await fetch("report", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(report)});
@@ -222,13 +233,13 @@ async function send() {
 }
 byId("send").addEventListener("click", send);
 
-// Go calls this when its buttons work. For an unattended check, a URL ending
-// in #auto=path:frame,start,3,pause,send sets that control, presses those
-// buttons in turn, and waits the given seconds.
-globalThis.pageReady = async () => {
-  pageStatus("camera off");
-  const script = /^#auto=(.+)$/.exec(location.hash)?.[1];
-  for (const step of script ? script.split(",") : []) {
+// A home-screen app has no reload control of its own.
+byId("reload").addEventListener("click", () => location.reload());
+
+// play runs a script such as path:frame,start,3,pause,send. It sets that
+// control, presses those buttons in turn, and waits the given seconds.
+async function play(script) {
+  for (const step of script.split(",")) {
     const [id, value] = step.split(":");
     const control = byId(id);
     if (/^\d+(\.\d+)?$/.test(step)) {
@@ -241,6 +252,31 @@ globalThis.pageReady = async () => {
       control.dispatchEvent(new Event("change"));
     }
   }
+}
+
+// Every path for seven seconds at the larger size, then the two copying paths
+// at the smaller one. Each path logs its cost once in that time.
+const everyPath = "size:1280x720,path:next,start,7,path:frame,7,path:gpu-video,7,path:gpu-videoframe,7,close,1," +
+  "size:640x360,path:next,start,7,path:frame,7,close,1,size:1280x720,path:next,send";
+byId("measure").addEventListener("click", async () => {
+  const button = byId("measure");
+  if (button.disabled) return;
+  button.disabled = true;
+  pageLog("measuring every path");
+  try {
+    await play(everyPath);
+    pageLog("measuring done");
+  } finally {
+    button.disabled = false;
+  }
+});
+
+// Go calls this when its buttons work. For an unattended check, a URL ending
+// in #auto= and a script plays it.
+globalThis.pageReady = async () => {
+  pageStatus("camera off");
+  const script = /^#auto=(.+)$/.exec(location.hash)?.[1];
+  if (script) await play(script);
 };
 
 render();
