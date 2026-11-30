@@ -228,6 +228,29 @@ func TestNextReturnsToFrameCallbacksAfterAStall(t *testing.T) {
 	}
 }
 
+func TestNextCountsFramesMissedWhileItPolled(t *testing.T) {
+	c, mock := openMock(t, true)
+	present := func(n int) {
+		mock.Call("present", metadata(map[string]any{"presentedFrames": n, "presentationTime": float64(n)}))
+	}
+	done := startNext(context.Background(), c)
+	present(1)
+	if s := await1(t, done); s.Dropped != 0 || s.Presented != 1 {
+		t.Fatalf("first sample %+v", s)
+	}
+	// Callbacks stop, as in a hidden tab, and one picture arrives by polling.
+	mock.Get("video").Set("currentTime", 50)
+	if s := await1(t, startNext(context.Background(), c)); s.Kind != TimeDelivery || s.Dropped != 0 {
+		t.Fatalf("polled sample %+v", s)
+	}
+	// Frames 2 to 9 were presented meanwhile and one of them was polled.
+	done = startNext(context.Background(), c)
+	present(10)
+	if s := await1(t, done); s.Dropped != 7 || s.Presented != 10 {
+		t.Fatalf("dropped %d at frame %d, want 7 at 10", s.Dropped, s.Presented)
+	}
+}
+
 func TestOpenFailuresAreTyped(t *testing.T) {
 	for name, reason := range map[string]error{
 		"NotAllowedError":      ErrPermissionDenied,

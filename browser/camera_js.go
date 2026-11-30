@@ -53,7 +53,8 @@ type Sample struct {
 	Presented uint64
 	// Dropped counts frames the browser presented since the first Sample
 	// that Next did not deliver, because no call was waiting or the browser
-	// skipped the callback. It only grows where Presented is reported.
+	// skipped the callback. It only grows where Presented is reported, so
+	// frames missed while Next polls are added at the next frame callback.
 	Dropped uint64
 }
 
@@ -163,6 +164,7 @@ type Camera struct {
 	handle    js.Value
 	waiter    chan sampled
 	presented uint64
+	polled    uint64 // pictures delivered by polling since presented was read
 	dropped   uint64
 }
 
@@ -422,9 +424,9 @@ func (c *Camera) pollSample() (s Sample, err error) {
 	if s.Image, err = c.poll(); s.Image == nil {
 		return s, err
 	}
-	// The count of presented frames is unknown for a polled frame, so the
-	// next callback starts a new run for drop counting.
-	c.presented = 0
+	// The count of presented frames is unknown for a polled frame. The
+	// next callback subtracts the polled pictures from the frames it missed.
+	c.polled++
 	s.Time, s.Dropped = now(), c.dropped
 	return s, nil
 }
@@ -469,11 +471,11 @@ func (c *Camera) presentedFrame(args []js.Value) (s Sample, err error) {
 	}
 	if n, ok := number(metadata.Get("presentedFrames")); ok && n > 0 {
 		s.Presented = uint64(n)
-		if c.presented != 0 && s.Presented > c.presented+1 {
-			c.dropped += s.Presented - c.presented - 1
+		if missed := s.Presented - c.presented - 1; c.presented != 0 && s.Presented > c.presented && missed > c.polled {
+			c.dropped += missed - c.polled
 		}
 	}
-	c.presented = s.Presented
+	c.presented, c.polled = s.Presented, 0
 	s.Dropped = c.dropped
 	return s, nil
 }
