@@ -6,6 +6,7 @@ package v4l2
 import (
 	"errors"
 	"fmt"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
@@ -86,9 +87,70 @@ type Device struct {
 	width, height, stride int
 	uyvy                  bool
 	color                 matrix
+	clock                 func() time.Duration
+	timing                Timing
+	dropped               uint64
+	sequence              uint32
+	sequenced             bool
 }
 
-func New(fd int) *Device { return &Device{fd: fd, control: deviceControl} }
+func New(fd int) *Device { return &Device{fd: fd, control: deviceControl, clock: monotonic} }
+
+func monotonic() time.Duration {
+	var now unix.Timespec
+	if unix.ClockGettime(unix.CLOCK_MONOTONIC, &now) != nil {
+		return 0
+	}
+	return time.Duration(now.Nano())
+}
+
+// Timing describes the frame that Frame last returned.
+type Timing struct {
+	// Time is a CLOCK_MONOTONIC reading.
+	Time time.Duration
+	// Captured reports that Time is the driver's timestamp for the frame.
+	// Otherwise it is the clock read when the frame was dequeued, because
+	// the driver named another clock or gave an implausible value.
+	Captured bool
+	// Dropped counts frames since Start that the camera produced and Frame
+	// did not return: gaps in the driver's sequence, damaged buffers, and
+	// frames superseded by a newer one.
+	Dropped uint64
+}
+
+// Timing returns the timing of the last frame. Nothing sends it to the host
+// yet.
+func (d *Device) Timing() Timing { return d.timing }
+
+// maxTimestampAge bounds how old a driver timestamp may be at dequeue. A
+// wall-clock value mislabeled as monotonic falls far outside it.
+const maxTimestampAge = 5 * time.Second
+
+func (d *Device) frameTime(b buffer) (time.Duration, bool) {
+	now := d.clock()
+	if b.Flags&0xe000 != 0x2000 { // V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC
+		return now, false
+	}
+	seconds, micros := b.Timestamp[0], b.Timestamp[1]
+	if seconds < 0 || seconds > int64(now/time.Second) || micros < 0 || micros >= 1e6 {
+		return now, false
+	}
+	stamp := time.Duration(seconds)*time.Second + time.Duration(micros)*time.Microsecond
+	if stamp > now || now-stamp > maxTimestampAge {
+		return now, false
+	}
+	return stamp, true
+}
+
+// countSequence adds the frames the driver skipped before this buffer. The
+// sequence includes frames the driver dropped. A count that goes backwards
+// is a restart.
+func (d *Device) countSequence(b buffer) {
+	if gap := b.Sequence - d.sequence; d.sequenced && gap > 1 && gap < 1<<31 {
+		d.dropped += uint64(gap - 1)
+	}
+	d.sequence, d.sequenced = b.Sequence, true
+}
 
 func (d *Device) checkCapture() error {
 	var caps capability
@@ -132,6 +194,7 @@ func (d *Device) Start(pixelFormat string, width, height int) (err error) {
 		return err
 	}
 	d.width, d.height, d.stride, d.uyvy = width, height, int(f.Stride), pixelFormat == "UYVY"
+	d.timing, d.dropped, d.sequenced = Timing{}, 0, false
 
 	req := requestBuffers{Count: bufferCount, Type: videoCapture, Memory: memoryMmap}
 	if err := ioctl(d, iocRW, 8, &req); err != nil { // REQBUFS
@@ -192,7 +255,9 @@ func (d *Device) Frame(w, h int) ([]byte, int, int, error) {
 		if int(b.Index) >= len(d.maps) {
 			return nil, 0, 0, errors.New("v4l2: invalid dequeued index")
 		}
+		d.countSequence(b)
 		if b.Flags&0x40 != 0 { // V4L2_BUF_FLAG_ERROR: drop damaged sample
+			d.dropped++
 			if err := d.queue(b.Index); err != nil {
 				return nil, 0, 0, err
 			}
@@ -202,6 +267,7 @@ func (d *Device) Frame(w, h int) ([]byte, int, int, error) {
 			return nil, 0, 0, errors.New("v4l2: invalid dequeued payload length")
 		}
 		if ready {
+			d.dropped++
 			if err := d.queue(latest.Index); err != nil {
 				return nil, 0, 0, err
 			}
@@ -211,6 +277,8 @@ func (d *Device) Frame(w, h int) ([]byte, int, int, error) {
 	if !ready {
 		return nil, 0, 0, nil
 	}
+	d.timing.Time, d.timing.Captured = d.frameTime(latest)
+	d.timing.Dropped = d.dropped
 	pix, fw, fh := packedRGBA(d.maps[latest.Index][:latest.Used], d.width, d.height, d.stride, d.uyvy, d.color, w, h)
 	return pix, fw, fh, d.queue(latest.Index)
 }
