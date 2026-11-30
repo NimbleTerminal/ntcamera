@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="manifest" href="manifest.webmanifest">
+<title>ntcamera page</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; padding: 12px; padding-top: max(12px, env(safe-area-inset-top)); background: #111; color: #eee; font: 15px/1.4 system-ui, sans-serif; }
+  h1 { font-size: 17px; margin: 0 0 8px; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; align-items: center; }
+  button, select, input[type=text] { font: inherit; padding: 10px 12px; border-radius: 8px; border: 1px solid #555; background: #222; color: #eee; }
+  button { min-width: 72px; }
+  button:active { background: #444; }
+  label { display: inline-flex; gap: 6px; align-items: center; }
+  input[type=text] { flex: 1; min-width: 120px; }
+  #view { width: 135px; height: 292px; background: #000; border: 1px solid #333; border-radius: 6px; flex: none; }
+  pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.35 ui-monospace, Menlo, monospace; }
+  #status { flex: 1; min-width: 150px; }
+  #log { background: #000; border: 1px solid #333; border-radius: 6px; padding: 8px; max-height: 45vh; overflow: auto; user-select: text; -webkit-user-select: text; }
+  #note { color: #9c9; min-height: 1.4em; }
+  .quiet { color: #999; font-size: 13px; }
+</style>
+</head>
+<body>
+<h1>ntcamera page</h1>
+<div class="row">
+  <label>Camera <select id="facing"><option value="user">front</option><option value="environment">rear</option><option value="any">browser's choice</option></select></label>
+  <label>Size <select id="size"><option>1280x720</option><option>720x1280</option><option>640x360</option><option>360x640</option></select></label>
+</div>
+<div class="row">
+  <label>Take frames by <select id="path">
+    <option value="next">Next: every frame, copied to Go</option>
+    <option value="frame">Frame: polled, copied to Go</option>
+    <option value="gpu-video">video element to a GPU texture</option>
+    <option value="gpu-videoframe">VideoFrame to a GPU texture</option>
+    <option value="off">nothing (preview only)</option>
+  </select></label>
+</div>
+<div class="row">
+  <label><input type="checkbox" id="attach"> attach the video element to the page</label>
+  <label><input type="checkbox" id="preview" checked> preview</label>
+</div>
+<div class="row">
+  <button id="request">Request</button>
+  <button id="start">Start</button>
+  <button id="pause">Pause</button>
+  <button id="resume">Resume</button>
+  <button id="close">Close</button>
+</div>
+<div class="row">
+  <canvas id="view" width="270" height="585"></canvas>
+  <pre id="status">loading</pre>
+</div>
+<p class="quiet">Record what you see. The page cannot see the permission prompt or the camera indicator.</p>
+<div class="row">
+  <button data-seen="a permission prompt appeared">Prompt</button>
+  <button data-seen="no permission prompt">No prompt</button>
+  <button data-seen="the camera indicator is on">Indicator on</button>
+  <button data-seen="the camera indicator is off">Indicator off</button>
+</div>
+<div class="row">
+  <input type="text" id="remark" placeholder="a note for the log">
+  <button id="add">Add</button>
+</div>
+<div class="row">
+  <button id="send">Send report</button>
+  <button id="copy">Copy log</button>
+  <button id="clear">Clear log</button>
+</div>
+<div id="note"></div>
+<pre id="log"></pre>
+<script src="page.js"></script>
+<script src="wasm_exec.js"></script>
+<script>
+  (async () => {
+    try {
+      const go = new Go();
+      const source = await WebAssembly.instantiateStreaming(fetch("app.wasm"), go.importObject);
+      go.run(source.instance);
+    } catch (e) {
+      pageLog(`the Go program did not load: ${e}`);
+      pageStatus("the Go program did not load");
+    }
+  })();
+</script>
+</body>
+</html>

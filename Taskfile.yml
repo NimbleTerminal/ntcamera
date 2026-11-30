@@ -111,6 +111,20 @@ tasks:
     cmds:
       - python3 -m http.server 8090 --bind 127.0.0.1 --directory bin/web
 
+  page-web:
+    desc: Build the plain camera page into bin/page
+    cmds:
+      - mkdir -p bin/page
+      - cp examples/camerapage/web/* bin/page/
+      - cp "$(go env GOROOT)/lib/wasm/wasm_exec.js" bin/page/
+      - GOOS=js GOARCH=wasm go build -mod=readonly -o bin/page/app.wasm ./examples/camerapage
+
+  page-serve:
+    desc: Serve the camera page on http://localhost:8091, or over HTTPS on port 8443 for a phone with CERT=cert.pem KEY=key.pem
+    deps: [page-web]
+    cmds:
+      - go run -mod=readonly ./examples/camerapage/serve -dir bin/page -reports bin/page-reports.jsonl {{if .CERT}}-cert {{.CERT}} -key {{.KEY}}{{end}} {{.CLI_ARGS}}
+
   package-linux:
     desc: Bundle the Linux picker, worker, confinement stage, and license notices in bin/
     cmds:
@@ -137,6 +151,7 @@ tasks:
       - CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go vet ./...
       - task: test
       - task: test-wasm
+      - GOOS=js GOARCH=wasm go vet ./browser ./examples/camerapage
       - task: picker-check
       - task: demo-check
       - task: build

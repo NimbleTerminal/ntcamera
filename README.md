@@ -137,6 +137,29 @@ On Linux amd64 and arm64, the task also builds the capture worker and confinemen
 
 The macOS build uses Go, the Swift compiler and SDK selected by `xcrun`, and `codesign`. It uses a temporary Go workspace with the camera-capable ntconfine checkout in `../ntconfine` (override with `NTCONFINE_DIR`). Until that dependency is released, the default standalone module build still returns `ErrUnsupported` on macOS. The build script enables the `ntcamera_macos` tag in the host and links Swift only into the worker. The default signature is ad hoc for local development. Set `MACOS_SIGN_IDENTITY` to sign with a specific identity.
 
+## Camera page for a phone
+
+The camera page is a plain web page for trying `ntcamera/browser` on a phone or tablet. It has no terminal. **Request** asks for permission and stops the track at once. **Start** opens the camera, **Pause** and **Close** stop its track, and **Resume** opens it again. The page shows a mirrored preview, the camera's state, and the size, rate and facing the browser gave.
+
+Choose how frames are taken and the page reports what each costs:
+
+- **Next** and **Frame** copy every picture into Go memory.
+- **video element to a GPU texture** and **VideoFrame to a GPU texture** upload with WebGPU's `copyExternalImageToTexture`, and no pixels pass through Go. The upload is in the page's own script. `ntcamera/browser` does not touch the GPU.
+
+The log records what the browser does to the stream: track mute and end, size changes, rotation, and the page being hidden. The page cannot see the permission prompt or the camera indicator, so it has buttons to record what you saw. **Send report** posts the log to the machine serving the page, which appends it to `bin/page-reports.jsonl`. [Camera page source](examples/camerapage)
+
+```sh
+task page-serve                              # http://localhost:8091 on this machine
+task page-serve CERT=cert.pem KEY=key.pem    # https on port 8443 for other devices
+```
+
+A browser offers the camera only to a secure origin. `localhost` is one, so the first command needs no certificate and listens only on this machine. A phone needs HTTPS with a certificate it trusts for the name it opens. Two ways to get one:
+
+- A private certificate authority such as [mkcert](https://github.com/FiloSottile/mkcert). Issue a certificate for the machine's network name, and install and trust the authority's root certificate on the phone.
+- A public certificate for a name that reaches the machine, as some private network services issue for their devices.
+
+Then open `https://NAME:8443/` on the phone. To run it as a home-screen app, use the browser's **Add to Home Screen**.
+
 ## Camera permissions
 
 | Environment | Who grants access | What the demo does |
