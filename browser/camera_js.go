@@ -142,7 +142,7 @@ const (
 	// matches the native worker's delivery rate.
 	pollInterval = time.Second / 30
 	// stallInterval is how long Next waits for a frame callback before it
-	// polls. Browsers pause the callbacks while a page is hidden.
+	// polls. A browser may pause the callbacks while a page is hidden.
 	stallInterval = 250 * time.Millisecond
 )
 
@@ -348,7 +348,7 @@ func (c *Camera) read() (*image.RGBA, error) {
 // Next waits for the next frame and returns it with its time. Where the
 // browser runs a callback for each presented frame, Next reads the picture
 // inside that callback, so Image and Time describe the same frame. Elsewhere,
-// and while those callbacks are paused for a hidden page, it polls as Frame
+// and whenever those callbacks stop arriving, it polls as Frame
 // does, reports the time of the read, and can return one picture twice.
 // Close ends a waiting call with io.EOF. Only one call may wait at a time.
 func (c *Camera) Next(ctx context.Context) (Sample, error) {
@@ -401,8 +401,9 @@ func (c *Camera) Next(ctx context.Context) (Sample, error) {
 			return Sample{}, stopped
 		}
 		if c.paced && !c.stalled {
-			// The page is hidden, or this browser does not run the
-			// callback for a detached element. Poll until it runs again.
+			// The browser paused the callbacks, as it may for a hidden
+			// page, or does not run them for a detached element. Poll
+			// until one runs again.
 			c.stalled = true
 			ticker.Reset(pollInterval)
 		}
