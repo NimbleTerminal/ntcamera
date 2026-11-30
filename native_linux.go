@@ -45,7 +45,7 @@ func cameraHelperConfig(cfg WorkerConfig, device string) (ntmediabox.HelperConfi
 	path := "/dev/" + device
 	fd, err := unix.Open(path, unix.O_RDWR|unix.O_NONBLOCK|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NOCTTY, 0)
 	if err != nil {
-		return config, nil, &os.PathError{Op: "open", Path: path, Err: err}
+		return config, nil, openError(path, err)
 	}
 	file := os.NewFile(uintptr(fd), path)
 
@@ -58,6 +58,40 @@ func cameraHelperConfig(cfg WorkerConfig, device string) (ntmediabox.HelperConfi
 		WorkerPath: worker, WorkerArgs: []string{device}, StagePath: cfg.StagePath,
 		ExtraFiles: []*os.File{file},
 	}, file, nil
+}
+
+// openError names why the host could not open a camera. The path error stays
+// in the chain, so os.ErrPermission and os.ErrNotExist still match.
+func openError(path string, err error) error {
+	failure := &os.PathError{Op: "open", Path: path, Err: err}
+	switch {
+	case errors.Is(err, unix.EACCES), errors.Is(err, unix.EPERM):
+		return fmt.Errorf("%w: %w", ErrPermissionDenied, failure)
+	case errors.Is(err, unix.ENOENT), errors.Is(err, unix.ENODEV), errors.Is(err, unix.ENXIO):
+		return fmt.Errorf("%w: %w", ErrDeviceUnavailable, failure)
+	}
+	return failure
+}
+
+// The kernel answers ENODEV once a camera is unplugged.
+func captureError(err error) error {
+	if errors.Is(err, unix.ENODEV) {
+		return fmt.Errorf("%w: %w", ErrDeviceUnavailable, err)
+	}
+	return err
+}
+
+// linuxCamera reports a vanished device by name, so the host can tell an
+// unplugged camera from a driver fault.
+type linuxCamera struct{ *v4l2.Device }
+
+func (c linuxCamera) Start(format string, width, height int) error {
+	return captureError(c.Device.Start(format, width, height))
+}
+
+func (c linuxCamera) Frame(w, h int) ([]byte, int, int, error) {
+	pix, fw, fh, err := c.Device.Frame(w, h)
+	return pix, fw, fh, captureError(err)
 }
 
 func checkVideoDevice(fd int, name string) error {
@@ -109,5 +143,5 @@ func serveDevice(device string, probe bool) error {
 	if probe {
 		return writeModes(conn, cam)
 	}
-	return serve(conn, device, cam)
+	return serve(conn, device, linuxCamera{cam})
 }

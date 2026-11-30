@@ -19,6 +19,7 @@ import "C"
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"time"
 	"unsafe"
@@ -65,13 +66,13 @@ func (c *avCamera) Start(format string, width, height int) error {
 			c.permissionDeadline = time.Now().Add(time.Minute)
 		}
 		if time.Now().After(c.permissionDeadline) {
-			return errors.New("camera permission request timed out")
+			return ErrPermissionTimeout
 		}
 		return errPermissionPending
 	case 2:
-		return errors.New("camera permission denied or restricted by macOS")
+		return fmt.Errorf("%w or restricted by macOS", ErrPermissionDenied)
 	case 3:
-		return errors.New("selected camera unavailable to the confined worker")
+		return fmt.Errorf("%w to the confined worker", ErrDeviceUnavailable)
 	case 4:
 		return errors.New("camera does not support the requested dimensions")
 	default:
@@ -94,7 +95,7 @@ func (c *avCamera) Frame(boxW, boxH int) ([]byte, int, int, error) {
 			return nil, 0, 0, errors.New("AVFoundation returned an unexpected pixel layout")
 		}
 		if C.ntcam_running(c.ptr) == 0 {
-			return nil, 0, 0, errors.New("camera session stopped")
+			return nil, 0, 0, fmt.Errorf("%w: the capture session stopped", ErrDeviceUnavailable)
 		}
 		return nil, 0, 0, nil
 	}

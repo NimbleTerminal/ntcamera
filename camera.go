@@ -106,9 +106,12 @@ type Session struct {
 	device       string
 	avfoundation bool
 
-	// mu orders the commands that change whether the host wants capture.
-	mu      sync.Mutex
-	stopped bool // the host last called Pause or Stop
+	// mu orders the commands that change whether the host wants capture
+	// and guards the last status.
+	mu       sync.Mutex
+	stopped  bool // the host last called Pause or Stop
+	status   ntmediabox.Status
+	reported bool
 }
 
 // StartSession selects an exact acquisition mode and bounds the very first output
@@ -134,6 +137,9 @@ func newSession(mode Mode) *Session {
 // observe wraps the caller's status callback so the session sees each report.
 func (s *Session) observe(onStatus func(ntmediabox.Status)) func(ntmediabox.Status) {
 	return func(status ntmediabox.Status) {
+		s.mu.Lock()
+		s.status, s.reported = status, true
+		s.mu.Unlock()
 		if onStatus != nil {
 			onStatus(status)
 		}
@@ -157,6 +163,78 @@ func (s *Session) Reconfigure(format string, width, height int) error {
 		return err
 	}
 	return s.client.OpenMedia(req)
+}
+
+// The failure reasons a host can test for with errors.Is. Each one's text is
+// also the prefix that names it in a worker's status message.
+var (
+	ErrPermissionDenied  = errors.New("ntcamera: camera permission denied")
+	ErrPermissionTimeout = errors.New("ntcamera: camera permission request timed out")
+	ErrDeviceUnavailable = errors.New("ntcamera: camera unavailable")
+)
+
+type statusError struct {
+	text   string
+	reason error
+}
+
+func (e *statusError) Error() string { return e.text }
+func (e *statusError) Unwrap() error { return e.reason }
+
+// StatusError returns the failure a status reports, or nil when its state is
+// not Failed. The error's text is the worker's message. Use errors.Is to test
+// it against ErrPermissionDenied, ErrPermissionTimeout and
+// ErrDeviceUnavailable. The worker's word is all there is to go on.
+func StatusError(status ntmediabox.Status) error {
+	if status.State != ntmediabox.Failed {
+		return nil
+	}
+	if status.Err == "" {
+		return errors.New("ntcamera: capture failed")
+	}
+	for _, reason := range []error{ErrPermissionDenied, ErrPermissionTimeout, ErrDeviceUnavailable} {
+		if strings.HasPrefix(status.Err, reason.Error()) {
+			return &statusError{status.Err, reason}
+		}
+	}
+	return errors.New(status.Err)
+}
+
+// State returns what the worker last reported for the latest request:
+// Playing while capturing, Paused or Idle while off, Loading while waiting
+// for camera permission, and Failed. It is Loading from each new request
+// until the worker answers it, because the camera may be live in between.
+// After the worker exits it is Failed, or Idle following Close.
+func (s *Session) State() ntmediabox.State {
+	select {
+	case <-s.client.Dead():
+		if s.client.Err() != nil {
+			return ntmediabox.Failed
+		}
+		return ntmediabox.Idle
+	default:
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.reported || s.status.Gen != s.client.Gen() {
+		return ntmediabox.Loading
+	}
+	return s.status.State
+}
+
+// Failure returns why State is Failed, or nil. See StatusError.
+func (s *Session) Failure() error {
+	select {
+	case <-s.client.Dead():
+		return s.client.Err()
+	default:
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.reported || s.status.Gen != s.client.Gen() {
+		return nil
+	}
+	return StatusError(s.status)
 }
 
 // Gen identifies the latest requested configuration.

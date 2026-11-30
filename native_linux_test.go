@@ -3,13 +3,59 @@
 package ntcamera
 
 import (
+	"errors"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
 	"nimbleterminal.dev/ntmediabox"
 )
+
+func TestOpenFailuresAreTyped(t *testing.T) {
+	for _, tc := range []struct {
+		errno  unix.Errno
+		reason error
+		also   error
+	}{
+		{unix.EACCES, ErrPermissionDenied, os.ErrPermission},
+		{unix.EPERM, ErrPermissionDenied, os.ErrPermission},
+		{unix.ENOENT, ErrDeviceUnavailable, os.ErrNotExist},
+		{unix.ENODEV, ErrDeviceUnavailable, unix.ENODEV},
+		{unix.ENXIO, ErrDeviceUnavailable, unix.ENXIO},
+	} {
+		err := openError("/dev/video0", tc.errno)
+		var path *os.PathError
+		if !errors.Is(err, tc.reason) || !errors.Is(err, tc.also) || !errors.As(err, &path) || path.Path != "/dev/video0" {
+			t.Errorf("%v: got %v", tc.errno, err)
+		}
+	}
+	if err := openError("/dev/video0", unix.EBUSY); errors.Is(err, ErrPermissionDenied) || errors.Is(err, ErrDeviceUnavailable) || !errors.Is(err, unix.EBUSY) {
+		t.Errorf("EBUSY: got %v", err)
+	}
+}
+
+func TestMissingDeviceIsUnavailable(t *testing.T) {
+	worker, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := cameraHelperConfig(WorkerConfig{WorkerPath: worker}, "video4294967295"); !errors.Is(err, ErrDeviceUnavailable) {
+		t.Fatalf("opening a missing device: %v", err)
+	}
+}
+
+func TestUnpluggedCameraIsUnavailable(t *testing.T) {
+	gone := &os.SyscallError{Syscall: "ioctl", Err: unix.ENODEV}
+	if err := captureError(gone); !errors.Is(err, ErrDeviceUnavailable) || !errors.Is(err, unix.ENODEV) {
+		t.Fatalf("got %v", err)
+	}
+	other := errors.New("v4l2: invalid dequeued index")
+	if err := captureError(other); err != other || captureError(nil) != nil {
+		t.Fatalf("other errors must pass through, got %v", err)
+	}
+}
 
 func TestServeWorkerRejectsMissingDescriptors(t *testing.T) {
 	if err := ServeWorker("video0"); err == nil {

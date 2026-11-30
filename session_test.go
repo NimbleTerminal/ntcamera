@@ -2,7 +2,9 @@ package ntcamera
 
 import (
 	"errors"
+	"fmt"
 	"image"
+	"io"
 	"net"
 	"testing"
 
@@ -12,12 +14,16 @@ import (
 type scriptedCamera struct {
 	testCapture
 	pending  bool
+	startErr error
 	frameErr error
 }
 
 func (c *scriptedCamera) Start(format string, w, h int) error {
 	if c.pending {
 		return errPermissionPending
+	}
+	if c.startErr != nil {
+		return c.startErr
 	}
 	if w == 800 {
 		return errors.New("driver rejected size")
@@ -205,5 +211,101 @@ func TestReconfigureKeepsAPausedOrStoppedSessionOff(t *testing.T) {
 		}
 		check(session.Play())
 		waitFor(t, statuses, ntmediabox.Playing)
+	}
+}
+
+func TestSessionStateIsLoadingUntilTheWorkerReports(t *testing.T) {
+	host, worker := net.Pipe()
+	go io.Copy(io.Discard, worker)
+	defer worker.Close()
+	session := newSession(Mode{"video0", "YUYV", 640, 480})
+	session.client = ntmediabox.NewClientWithGen(host, session.observe(nil), func(ntmediabox.Frame) {})
+	defer session.Close()
+	req, _ := (Mode{"video0", "YUYV", 640, 480}).OpenRequest(true)
+	if err := initializeClient(session.client, image.Pt(4, 3), req); err != nil {
+		t.Fatal(err)
+	}
+	if got := session.State(); got != ntmediabox.Loading || session.Failure() != nil {
+		t.Fatalf("state %v, failure %v before any report", got, session.Failure())
+	}
+}
+
+func TestSessionStateFollowsTheWorker(t *testing.T) {
+	session, statuses := pipeSession(t, new(scriptedCamera), Mode{"video0", "YUYV", 640, 480})
+	expect := func(want ntmediabox.State) {
+		t.Helper()
+		if s := settled(t, session, statuses); s.State != want || session.State() != want {
+			t.Fatalf("worker reported %v, session says %v, want %v", s.State, session.State(), want)
+		}
+	}
+	expect(ntmediabox.Playing)
+	if err := session.Pause(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, statuses, ntmediabox.Paused)
+	if got := session.State(); got != ntmediabox.Paused {
+		t.Fatalf("state %v after pause", got)
+	}
+	if err := session.Play(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, statuses, ntmediabox.Playing)
+	if err := session.Reconfigure("UYVY", 800, 600); err != nil { // the scripted driver rejects 800 wide
+		t.Fatal(err)
+	}
+	// Until the worker answers the new request the camera may still be live.
+	if got := session.State(); got != ntmediabox.Loading && got != ntmediabox.Failed {
+		t.Fatalf("state %v right after a new request", got)
+	}
+	expect(ntmediabox.Failed)
+	if err := session.Failure(); err == nil || err.Error() != "driver rejected size" {
+		t.Fatalf("failure %v", err)
+	}
+	session.Close()
+	if got := session.State(); got != ntmediabox.Idle || session.Failure() != nil {
+		t.Fatalf("state %v, failure %v after Close", got, session.Failure())
+	}
+}
+
+func TestSessionFailsWhenTheWorkerDies(t *testing.T) {
+	host, worker := net.Pipe()
+	session := newSession(Mode{"video0", "YUYV", 640, 480})
+	session.client = ntmediabox.NewClientWithGen(host, session.observe(nil), func(ntmediabox.Frame) {})
+	worker.Close()
+	<-session.Dead()
+	if got := session.State(); got != ntmediabox.Failed || session.Failure() == nil {
+		t.Fatalf("state %v, failure %v after the worker died", got, session.Failure())
+	}
+}
+
+func TestWorkerFailuresReachTheHostAsTypedErrors(t *testing.T) {
+	for _, reason := range []error{ErrPermissionDenied, ErrPermissionTimeout, ErrDeviceUnavailable} {
+		cam := &scriptedCamera{startErr: fmt.Errorf("%w: detail from the worker", reason)}
+		session, statuses := pipeSession(t, cam, Mode{"default", "BGRA", 640, 480})
+		s := settled(t, session, statuses)
+		if err := StatusError(s); s.State != ntmediabox.Failed || !errors.Is(err, reason) || err.Error() != s.Err {
+			t.Fatalf("%v: status %+v gave %v", reason, s, err)
+		}
+		if err := session.Failure(); !errors.Is(err, reason) {
+			t.Fatalf("%v: session failure %v", reason, err)
+		}
+		for _, other := range []error{ErrPermissionDenied, ErrPermissionTimeout, ErrDeviceUnavailable} {
+			if other != reason && errors.Is(StatusError(s), other) {
+				t.Fatalf("%v also matched %v", reason, other)
+			}
+		}
+	}
+}
+
+func TestStatusErrorOnlyReportsFailures(t *testing.T) {
+	if err := StatusError(ntmediabox.Status{State: ntmediabox.Playing, Err: "ignored"}); err != nil {
+		t.Fatal(err)
+	}
+	err := StatusError(ntmediabox.Status{State: ntmediabox.Failed, Err: "driver rejected size"})
+	if err == nil || err.Error() != "driver rejected size" || errors.Is(err, ErrPermissionDenied) || errors.Is(err, ErrDeviceUnavailable) {
+		t.Fatal(err)
+	}
+	if err := StatusError(ntmediabox.Status{State: ntmediabox.Failed}); err == nil || err.Error() == "" {
+		t.Fatal("a failure with no message needs an error")
 	}
 }
