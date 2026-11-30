@@ -16,7 +16,10 @@ func installMock(frameCallbacks bool) js.Value {
 	return js.Global().Call("eval", `(frameCallbacks => {
 		const nav = globalThis.navigator ??= {};
 		const mock = {stops: 0, cancelled: 0, pending: null};
-		const stream = {active: true, getTracks: () => [{stop: () => mock.stops++}]};
+		const track = {readyState: "live", muted: false, stop: () => mock.stops++};
+		mock.track = track;
+		const stream = {active: true, getTracks: () => [track]};
+		mock.stream = stream;
 		mock.grant = () => mock.resolve(stream);
 		const video = {currentTime: 1, videoWidth: 8, videoHeight: 4, readyState: 2, play: () => ({then: resolve => resolve()})};
 		if (frameCallbacks) {
@@ -35,6 +38,7 @@ func installMock(frameCallbacks bool) js.Value {
 		globalThis.document = {createElement: tag => tag === "video" ? video : canvas};
 		nav.mediaDevices = {getUserMedia: opts => {
 			if (opts.audio !== false || opts.video.deviceId.exact !== "selected") throw Error("bad constraints");
+			if (mock.reject) return Promise.reject(Object.assign(new Error("refused"), {name: mock.reject}));
 			return mock.delay ? new Promise(resolve => mock.resolve = resolve) : Promise.resolve(stream);
 		}};
 		return mock;
@@ -221,5 +225,52 @@ func TestNextReturnsToFrameCallbacksAfterAStall(t *testing.T) {
 	mock.Call("present", metadata(map[string]any{"presentedFrames": 9, "captureTime": 40.0}))
 	if s := await1(t, done); s.Kind != TimeCapture || s.Dropped != 0 {
 		t.Fatalf("resumed callbacks returned %+v", s)
+	}
+}
+
+func TestOpenFailuresAreTyped(t *testing.T) {
+	for name, reason := range map[string]error{
+		"NotAllowedError":      ErrPermissionDenied,
+		"SecurityError":        ErrPermissionDenied,
+		"NotFoundError":        ErrDeviceUnavailable,
+		"NotReadableError":     ErrDeviceUnavailable,
+		"OverconstrainedError": ErrDeviceUnavailable,
+		"AbortError":           nil,
+	} {
+		installMock(false).Set("reject", name)
+		_, err := Open(context.Background(), testOptions)
+		var failure *Error
+		if !errors.As(err, &failure) || failure.Name != name {
+			t.Fatalf("%s: got %v", name, err)
+		}
+		for _, candidate := range []error{ErrPermissionDenied, ErrDeviceUnavailable} {
+			if errors.Is(err, candidate) != (candidate == reason) {
+				t.Errorf("%s: errors.Is(%v) = %v", name, candidate, candidate != reason)
+			}
+		}
+	}
+}
+
+func TestStateFollowsTheTrack(t *testing.T) {
+	c, mock := openMock(t, false)
+	if got := c.State(); got != StateLive {
+		t.Fatalf("open camera is %v", got)
+	}
+	mock.Get("track").Set("muted", true)
+	if got := c.State(); got != StateMuted {
+		t.Fatalf("muted track is %v", got)
+	}
+	mock.Get("track").Set("muted", false)
+	mock.Get("track").Set("readyState", "ended")
+	if got := c.State(); got != StateEnded {
+		t.Fatalf("ended track is %v", got)
+	}
+	mock.Get("track").Set("readyState", "live")
+	if got := c.State(); got != StateLive {
+		t.Fatalf("live track is %v", got)
+	}
+	c.Close()
+	if got := c.State(); got != StateEnded {
+		t.Fatalf("closed camera is %v", got)
 	}
 }

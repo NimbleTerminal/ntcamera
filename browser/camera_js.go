@@ -57,6 +57,81 @@ type Sample struct {
 	Dropped uint64
 }
 
+// The failure reasons a caller can test for with errors.Is.
+var (
+	ErrPermissionDenied  = errors.New("ntcamera: camera permission denied")
+	ErrDeviceUnavailable = errors.New("ntcamera: camera unavailable")
+)
+
+// Error is a media request the browser refused. Name is the DOM exception
+// name, such as NotAllowedError, or empty when the browser gave none. It
+// matches ErrPermissionDenied when the user, the site's permission or a
+// permissions policy refused the camera, and ErrDeviceUnavailable when no
+// matching camera could be opened.
+type Error struct{ Name string }
+
+func (e *Error) Error() string {
+	if e.Name == "" {
+		return "browser media request failed"
+	}
+	return "browser media request failed (" + e.Name + ")"
+}
+
+func (e *Error) Is(target error) bool {
+	switch e.Name {
+	case "NotAllowedError", "SecurityError":
+		return target == ErrPermissionDenied
+	case "NotFoundError", "NotReadableError", "OverconstrainedError":
+		return target == ErrDeviceUnavailable
+	}
+	return false
+}
+
+// State says whether an open camera is delivering frames.
+type State int
+
+const (
+	// StateLive means the camera is capturing.
+	StateLive State = iota
+	// StateMuted means the browser reports the source as temporarily unable
+	// to provide frames. The camera is still held. Frames may be black or
+	// stop until it resumes.
+	StateMuted
+	// StateEnded means capture is over: Close was called, the user revoked
+	// access, or the device went away.
+	StateEnded
+)
+
+// State reads the camera's state from its tracks. Call it from the UI tick to
+// drive a camera indicator.
+func (c *Camera) State() (state State) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var err error
+	defer func() {
+		if err != nil {
+			state = StateEnded
+		}
+	}()
+	defer catchJS(&err)
+	if c.closed || !c.stream.Get("active").Bool() {
+		return StateEnded
+	}
+	state = StateEnded
+	tracks := c.stream.Call("getTracks")
+	for i := range tracks.Length() {
+		track := tracks.Index(i)
+		if ended := track.Get("readyState"); ended.Type() == js.TypeString && ended.String() == "ended" {
+			continue
+		}
+		if muted := track.Get("muted"); muted.Type() == js.TypeBoolean && muted.Bool() {
+			return StateMuted
+		}
+		state = StateLive
+	}
+	return state
+}
+
 type sampled struct {
 	sample Sample
 	err    error
@@ -186,15 +261,15 @@ func await(ctx context.Context, promise js.Value, discard func(js.Value)) (js.Va
 	reject = js.FuncOf(func(_ js.Value, args []js.Value) any {
 		defer resolve.Release()
 		defer reject.Release()
-		message := "browser media request failed"
+		failure := new(Error)
 		if len(args) > 0 && args[0].Type() == js.TypeObject && args[0].Truthy() {
 			if name := args[0].Get("name"); name.Type() == js.TypeString {
-				message += " (" + name.String() + ")"
+				failure.Name = name.String()
 			}
 		}
 		mu.Lock()
 		if !abandoned {
-			done <- result{err: errors.New(message)}
+			done <- result{err: failure}
 		}
 		mu.Unlock()
 		return nil

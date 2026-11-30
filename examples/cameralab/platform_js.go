@@ -8,7 +8,6 @@ import (
 	"errors"
 	"image"
 	"strconv"
-	"strings"
 	"syscall/js"
 	"time"
 
@@ -67,15 +66,16 @@ func capture(parent context.Context, device string, frame func(*image.RGBA)) err
 }
 
 func cameraMessage(err error) string {
+	var refused *browser.Error
 	switch {
 	case errors.Is(err, errHidden), errors.Is(err, context.Canceled):
 		return "Camera stopped"
-	case strings.Contains(err.Error(), "NotAllowedError"):
+	case errors.Is(err, browser.ErrPermissionDenied):
 		return "Access denied. Check site permissions."
-	case strings.Contains(err.Error(), "NotFoundError"):
-		return "No camera found"
-	case strings.Contains(err.Error(), "NotReadableError"):
+	case errors.As(err, &refused) && refused.Name == "NotReadableError":
 		return "Camera busy or blocked by OS"
+	case errors.Is(err, browser.ErrDeviceUnavailable):
+		return "No camera found"
 	default:
 		return err.Error()
 	}

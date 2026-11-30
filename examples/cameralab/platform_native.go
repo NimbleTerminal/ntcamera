@@ -42,7 +42,7 @@ func capture(ctx context.Context, device string, frame func(*image.RGBA)) error 
 	c, err := ntcamera.StartSession(ntcamera.WorkerConfig{}, mode, box, func(s ntmediabox.Status) {
 		if s.State == ntmediabox.Failed {
 			select {
-			case failed <- errors.New(s.Err):
+			case failed <- ntcamera.StatusError(s):
 			default:
 			}
 		}
@@ -67,8 +67,14 @@ func cameraMessage(err error) string {
 	if errors.Is(err, ntcamera.ErrUnsupported) {
 		return "Native camera capture is unavailable in this build"
 	}
-	if errors.Is(err, os.ErrPermission) {
+	if errors.Is(err, ntcamera.ErrPermissionDenied) {
+		if runtime.GOOS == "darwin" {
+			return "Camera access denied. Check Camera in Privacy & Security settings."
+		}
 		return "Camera access denied. Check device ACL."
+	}
+	if errors.Is(err, ntcamera.ErrDeviceUnavailable) {
+		return "Camera unavailable. Check that it is connected."
 	}
 	return err.Error()
 }
