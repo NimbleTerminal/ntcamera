@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `Session.Reconfigure` no longer turns on a paused or stopped camera. The new mode loads paused. Call `Play` to start it.
+- Add `Session.State` and `Session.Failure` for a camera indicator, and `StatusError` to turn a failed status into an error. Failures match `ErrPermissionDenied`, `ErrPermissionTimeout`, or `ErrDeviceUnavailable` with `errors.Is` on Linux and macOS.
+- `browser.Open` returns a `*browser.Error` that matches `browser.ErrPermissionDenied` or `browser.ErrDeviceUnavailable`. Add `Camera.State` to report a live, muted, or ended camera.
 - Add `Camera.Next` to `ntcamera/browser`. It waits for each frame the browser presents and returns it with a capture or presentation time and a count of dropped frames. Browsers without per-frame callbacks fall back to polling. `Frame` is unchanged.
 - Add the `ntcamera` terminal picker and text listings on Linux and macOS. Linux probes the selected camera descriptor. On macOS `task picker` runs the signed AVFoundation picker using the sibling ntconfine checkout. Camera Lab now chooses a reported Linux mode near 640×480.
 - Add device-bound native sessions with validated reconfiguration and an independent initial preview size. Pause and stop now take effect while the macOS permission prompt is open.
