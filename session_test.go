@@ -143,3 +143,67 @@ func TestInvalidPreviewBounds(t *testing.T) {
 		}
 	}
 }
+
+// pipeSession runs a worker for cam on an in-memory connection and opens
+// mode on it, as StartSession does after launching the helper.
+func pipeSession(t *testing.T, cam capture, mode Mode) (*Session, <-chan ntmediabox.Status) {
+	t.Helper()
+	host, worker := net.Pipe()
+	done := make(chan struct{})
+	go func() { defer close(done); defer worker.Close(); _ = serve(worker, mode.Device, cam) }()
+	statuses := make(chan ntmediabox.Status, 64)
+	session := newSession(mode)
+	session.client = ntmediabox.NewClientWithGen(host, session.observe(func(s ntmediabox.Status) { statuses <- s }), func(ntmediabox.Frame) {})
+	t.Cleanup(func() { session.Close(); <-done })
+	req, err := mode.OpenRequest(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := initializeClient(session.client, image.Pt(4, 3), req); err != nil {
+		t.Fatal(err)
+	}
+	return session, statuses
+}
+
+// settled returns the first state the worker reports for the session's
+// latest request.
+func settled(t *testing.T, session *Session, statuses <-chan ntmediabox.Status) ntmediabox.Status {
+	t.Helper()
+	for {
+		if s := receive(t, statuses); s.Gen == session.Gen() {
+			return s
+		}
+	}
+}
+
+func waitFor(t *testing.T, statuses <-chan ntmediabox.Status, want ntmediabox.State) {
+	t.Helper()
+	for receive(t, statuses).State != want {
+	}
+}
+
+func TestReconfigureKeepsAPausedOrStoppedSessionOff(t *testing.T) {
+	session, statuses := pipeSession(t, new(testCapture), Mode{"video0", "YUYV", 640, 480})
+	if s := settled(t, session, statuses); s.State != ntmediabox.Playing {
+		t.Fatal("session did not start", s)
+	}
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(session.Reconfigure("UYVY", 320, 240))
+	if s := settled(t, session, statuses); s.State != ntmediabox.Playing {
+		t.Fatal("a live session stopped on reconfigure", s)
+	}
+	for _, turnOff := range []func() error{session.Pause, session.Stop} {
+		check(turnOff())
+		check(session.Reconfigure("YUYV", 640, 480))
+		if s := settled(t, session, statuses); s.State != ntmediabox.Paused {
+			t.Fatal("reconfigure turned the camera on", s)
+		}
+		check(session.Play())
+		waitFor(t, statuses, ntmediabox.Playing)
+	}
+}

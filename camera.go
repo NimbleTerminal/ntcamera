@@ -8,6 +8,7 @@ import (
 	"image"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"nimbleterminal.dev/ntmediabox"
@@ -104,6 +105,10 @@ type Session struct {
 	client       *ntmediabox.Client
 	device       string
 	avfoundation bool
+
+	// mu orders the commands that change whether the host wants capture.
+	mu      sync.Mutex
+	stopped bool // the host last called Pause or Stop
 }
 
 // StartSession selects an exact acquisition mode and bounds the very first output
@@ -113,22 +118,41 @@ func StartSession(cfg WorkerConfig, mode Mode, output image.Point, onStatus func
 	if output == (image.Point{}) {
 		output = image.Pt(mode.Width, mode.Height)
 	}
-	client, err := startClient(cfg, mode, output, onStatus, onFrame)
+	s := newSession(mode)
+	client, err := startClient(cfg, mode, output, s.observe(onStatus), onFrame)
 	if err != nil {
 		return nil, err
 	}
-	return &Session{client: client, device: mode.Device, avfoundation: mode.Format == "BGRA"}, nil
+	s.client = client
+	return s, nil
 }
 
-// Reconfigure starts another mode on the same camera, preserving the output box.
-// Invalid requests return locally and leave the stream running. If the driver
-// rejects a valid request, capture stops and onStatus reports Failed. Submit a
-// supported mode to recover. Discard callbacks from older generations.
+func newSession(mode Mode) *Session {
+	return &Session{device: mode.Device, avfoundation: mode.Format == "BGRA"}
+}
+
+// observe wraps the caller's status callback so the session sees each report.
+func (s *Session) observe(onStatus func(ntmediabox.Status)) func(ntmediabox.Status) {
+	return func(status ntmediabox.Status) {
+		if onStatus != nil {
+			onStatus(status)
+		}
+	}
+}
+
+// Reconfigure selects another mode on the same camera, preserving the output
+// box. It never turns the camera on: after Pause or Stop the new mode loads
+// paused and Play starts it. Invalid requests return locally and leave the
+// stream running. If the driver rejects a valid request, capture stops and
+// onStatus reports Failed. Submit a supported mode to recover. Discard
+// callbacks from older generations.
 func (s *Session) Reconfigure(format string, width, height int) error {
 	if (format == "BGRA") != s.avfoundation {
 		return errors.New("ntcamera: format belongs to another backend")
 	}
-	req, err := (Mode{s.device, format, width, height}).OpenRequest(true)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	req, err := (Mode{s.device, format, width, height}).OpenRequest(!s.stopped)
 	if err != nil {
 		return err
 	}
@@ -148,13 +172,24 @@ func (s *Session) Err() error { return s.client.Err() }
 func (s *Session) Close() error { return s.client.Close() }
 
 // Pause releases the streaming resources and keeps the selected mode.
-func (s *Session) Pause() error { return s.client.Pause() }
+func (s *Session) Pause() error { return s.command(true, s.client.Pause) }
 
 // Play resumes the selected mode.
-func (s *Session) Play() error { return s.client.Play() }
+func (s *Session) Play() error { return s.command(false, s.client.Play) }
 
-// Stop unloads the mode while retaining the authorized device.
-func (s *Session) Stop() error { return s.client.Stop() }
+// Stop unloads the mode while retaining the authorized device. Reconfigure
+// selects a mode again and Play starts it.
+func (s *Session) Stop() error { return s.command(true, s.client.Stop) }
+
+func (s *Session) command(stopped bool, send func() error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	err := send()
+	if err == nil {
+		s.stopped = stopped
+	}
+	return err
+}
 
 // Resize changes the bounding box for delivered frames.
 func (s *Session) Resize(w, h int) error { return s.client.Resize(w, h) }
