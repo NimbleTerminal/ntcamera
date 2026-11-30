@@ -89,6 +89,16 @@ for {
 }
 ```
 
+To receive every frame with its time, call `Next` in a loop in place of polling. It waits for the next frame the browser presents and returns a `Sample`. `Sample.Time` is on the page's `performance.now()` timeline and `Sample.Kind` says what it measures: `TimeCapture` where the browser reports when the camera captured the frame, `TimePresentation` where it reports only when the frame reached the compositor, and `TimeDelivery` where it offers no per-frame callback and `Next` polls. `Sample.Dropped` counts frames the browser presented that the caller did not receive. Browsers pause frame callbacks for a hidden page. `Next` polls until they resume.
+
+```go
+for {
+    s, err := cam.Next(ctx)
+    if err != nil { return err }
+    present(s.Image, s.Time)
+}
+```
+
 ## Media protocol
 
 ntcamera uses the v0.2.0 media protocol unchanged. The helper calls `ntmediabox.Serve` with a decoder factory. The client sends controls on fd 3 and receives interleaved status changes and pushed RGBA frames on the same connection.

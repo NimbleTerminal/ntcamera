@@ -9,14 +9,26 @@ import (
 	"time"
 )
 
-// Exercise real JS promises and typed array copies under Go's Node WASM runner.
-func TestBrowserCapture(t *testing.T) {
-	mock := js.Global().Call("eval", `(() => {
+// installMock replaces the browser globals Open uses. With frameCallbacks the
+// video offers requestVideoFrameCallback and mock.present(metadata) presents
+// one frame to the registered callback, as the browser does once per frame.
+func installMock(frameCallbacks bool) js.Value {
+	return js.Global().Call("eval", `(frameCallbacks => {
 		const nav = globalThis.navigator ??= {};
-		const mock = {stops: 0};
+		const mock = {stops: 0, cancelled: 0, pending: null};
 		const stream = {active: true, getTracks: () => [{stop: () => mock.stops++}]};
 		mock.grant = () => mock.resolve(stream);
 		const video = {currentTime: 1, videoWidth: 8, videoHeight: 4, readyState: 2, play: () => ({then: resolve => resolve()})};
+		if (frameCallbacks) {
+			video.requestVideoFrameCallback = callback => { mock.pending = callback; return 7; };
+			video.cancelVideoFrameCallback = handle => { if (handle === 7 && mock.pending) { mock.pending = null; mock.cancelled++; } };
+			mock.present = metadata => {
+				const callback = mock.pending;
+				mock.pending = null;
+				video.currentTime++;
+				callback(0, metadata);
+			};
+		}
 		mock.video = video;
 		const graphics = {drawImage() {}, getImageData(x,y,w,h) { return {data: new Uint8ClampedArray(w*h*4).fill(255)} }};
 		const canvas = {width: 0, height: 0, getContext: () => graphics};
@@ -26,8 +38,58 @@ func TestBrowserCapture(t *testing.T) {
 			return mock.delay ? new Promise(resolve => mock.resolve = resolve) : Promise.resolve(stream);
 		}};
 		return mock;
-	})()`)
-	opts := Options{DeviceID: "selected", Width: 4, Height: 3}
+	})`).Invoke(frameCallbacks)
+}
+
+var testOptions = Options{DeviceID: "selected", Width: 4, Height: 3}
+
+func openMock(t *testing.T, frameCallbacks bool) (*Camera, js.Value) {
+	t.Helper()
+	mock := installMock(frameCallbacks)
+	c, err := Open(context.Background(), testOptions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	return c, mock
+}
+
+type nextResult struct {
+	sample Sample
+	err    error
+}
+
+// startNext calls Next on another goroutine and returns once it is waiting.
+func startNext(ctx context.Context, c *Camera) <-chan nextResult {
+	done := make(chan nextResult, 1)
+	go func() {
+		s, err := c.Next(ctx)
+		done <- nextResult{s, err}
+	}()
+	time.Sleep(time.Millisecond)
+	return done
+}
+
+func metadata(fields map[string]any) js.Value { return js.ValueOf(fields) }
+
+func await1(t *testing.T, done <-chan nextResult) Sample {
+	t.Helper()
+	select {
+	case r := <-done:
+		if r.err != nil {
+			t.Fatal(r.err)
+		}
+		return r.sample
+	case <-time.After(2 * time.Second):
+		t.Fatal("Next did not return")
+		return Sample{}
+	}
+}
+
+// Exercise real JS promises and typed array copies under Go's Node WASM runner.
+func TestBrowserCapture(t *testing.T) {
+	mock := installMock(false)
+	opts := testOptions
 	c, err := Open(context.Background(), opts)
 	if err != nil {
 		t.Fatal(err)
@@ -61,5 +123,103 @@ func TestBrowserCapture(t *testing.T) {
 			t.Fatal("late camera grant leaked")
 		}
 		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestNextReportsCaptureTime(t *testing.T) {
+	c, mock := openMock(t, true)
+	done := startNext(context.Background(), c)
+	mock.Call("present", metadata(map[string]any{"presentedFrames": 1, "presentationTime": 20.5, "captureTime": 12.25}))
+	s := await1(t, done)
+	if s.Kind != TimeCapture || s.Time != 12250*time.Microsecond {
+		t.Fatalf("got %v at %v, want capture time 12.25ms", s.Kind, s.Time)
+	}
+	if s.Image == nil || s.Image.Rect.Dx() != 4 || s.Image.Rect.Dy() != 2 || s.Presented != 1 || s.Dropped != 0 {
+		t.Fatalf("sample %+v", s)
+	}
+}
+
+func TestNextUsesPresentationTimeWithoutCaptureTime(t *testing.T) {
+	c, mock := openMock(t, true)
+	done := startNext(context.Background(), c)
+	mock.Call("present", metadata(map[string]any{"presentedFrames": 1, "presentationTime": 20.5}))
+	if s := await1(t, done); s.Kind != TimePresentation || s.Time != 20500*time.Microsecond {
+		t.Fatalf("got %v at %v, want presentation time 20.5ms", s.Kind, s.Time)
+	}
+}
+
+func TestNextCountsFramesItDidNotDeliver(t *testing.T) {
+	c, mock := openMock(t, true)
+	present := func(n int) {
+		mock.Call("present", metadata(map[string]any{"presentedFrames": n, "presentationTime": float64(n)}))
+	}
+	done := startNext(context.Background(), c)
+	present(3) // frames before the first delivery are not drops
+	if s := await1(t, done); s.Dropped != 0 || s.Presented != 3 {
+		t.Fatalf("first sample %+v", s)
+	}
+	present(4) // presented while no caller was waiting
+	done = startNext(context.Background(), c)
+	present(7) // the browser skipped the callback for 5 and 6
+	if s := await1(t, done); s.Dropped != 3 || s.Presented != 7 {
+		t.Fatalf("dropped %d at frame %d, want 3 at 7", s.Dropped, s.Presented)
+	}
+}
+
+func TestNextPollsWithoutFrameCallbacks(t *testing.T) {
+	c, _ := openMock(t, false)
+	s := await1(t, startNext(context.Background(), c))
+	if s.Kind != TimeDelivery || s.Time <= 0 || s.Presented != 0 || s.Image == nil {
+		t.Fatalf("polled sample %+v", s)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if s, err := c.Next(ctx); !errors.Is(err, context.DeadlineExceeded) || s.Image != nil {
+		t.Fatalf("unchanged video returned %+v, %v", s, err)
+	}
+}
+
+func TestNextPollsWhenFrameCallbacksNeverRun(t *testing.T) {
+	c, _ := openMock(t, true)
+	s := await1(t, startNext(context.Background(), c))
+	if s.Kind != TimeDelivery || s.Image == nil {
+		t.Fatalf("stalled callbacks returned %+v", s)
+	}
+}
+
+func TestCloseEndsNextAndCancelsTheFrameCallback(t *testing.T) {
+	c, mock := openMock(t, true)
+	done := startNext(context.Background(), c)
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case r := <-done:
+		if !errors.Is(r.err, io.EOF) {
+			t.Fatalf("Next after Close: %v", r.err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Next still waiting after Close")
+	}
+	if mock.Get("cancelled").Int() != 1 || mock.Get("stops").Int() != 1 {
+		t.Fatalf("cancelled %d callbacks, stopped %d tracks", mock.Get("cancelled").Int(), mock.Get("stops").Int())
+	}
+}
+
+func TestNextReturnsToFrameCallbacksAfterAStall(t *testing.T) {
+	c, mock := openMock(t, true)
+	if s := await1(t, startNext(context.Background(), c)); s.Kind != TimeDelivery {
+		t.Fatalf("stalled callbacks returned %+v", s)
+	}
+	// While stalled, a new picture is delivered without another stall wait.
+	mock.Get("video").Set("currentTime", 5)
+	start := time.Now()
+	if s := await1(t, startNext(context.Background(), c)); s.Kind != TimeDelivery || time.Since(start) > stallInterval/2 {
+		t.Fatalf("second stalled sample %+v after %v", s, time.Since(start))
+	}
+	done := startNext(context.Background(), c)
+	mock.Call("present", metadata(map[string]any{"presentedFrames": 9, "captureTime": 40.0}))
+	if s := await1(t, done); s.Kind != TimeCapture || s.Dropped != 0 {
+		t.Fatalf("resumed callbacks returned %+v", s)
 	}
 }
