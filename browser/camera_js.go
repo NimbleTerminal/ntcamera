@@ -112,8 +112,9 @@ const (
 //
 // Next and Latest describe the same frame the same way. Next also copies its
 // pixels into Image, with the crop and the mirror applied. Latest copies
-// nothing: the caller hands Source to the browser, takes the Crop rectangle
-// from it, and flips the result left to right when Mirrored is set.
+// nothing: the caller hands Source to the browser whole and shows the Crop
+// rectangle of it, flipped left to right when Mirrored is set. TexCoords gives
+// both as texture coordinates.
 type Sample struct {
 	// Image is the picture as tightly packed sRGB RGBA, cropped to Crop,
 	// mirrored when Mirrored is set, and scaled down to fit the Options
@@ -142,10 +143,31 @@ type Sample struct {
 	Source js.Value
 	// Width and Height are the size of the camera picture in Source.
 	Width, Height int
-	// Crop is the part of the camera picture to show, in its pixels.
+	// Crop is the part of the camera picture to show, in its pixels. Upload
+	// the whole picture and sample this part of it. Copying only this
+	// rectangle to a GPU texture, by giving copyExternalImageToTexture an
+	// origin and a smaller size, killed the page in Safari 27.2 on an
+	// iPhone.
 	Crop image.Rectangle
 	// Mirrored means the picture is to be shown flipped left to right.
 	Mirrored bool
+}
+
+// TexCoords returns where Crop lies in a texture holding the whole picture:
+// the left, top, right and bottom edges, each from 0 to 1. When Mirrored is
+// set, left and right are exchanged, so drawing with these coordinates flips
+// the picture. A Sample with no frame gives the whole texture.
+func (s Sample) TexCoords() (left, top, right, bottom float32) {
+	if s.Width < 1 || s.Height < 1 {
+		return 0, 0, 1, 1
+	}
+	w, h := float32(s.Width), float32(s.Height)
+	left, right = float32(s.Crop.Min.X)/w, float32(s.Crop.Max.X)/w
+	top, bottom = float32(s.Crop.Min.Y)/h, float32(s.Crop.Max.Y)/h
+	if s.Mirrored {
+		left, right = right, left
+	}
+	return left, top, right, bottom
 }
 
 // The failure reasons a caller can test for with errors.Is.

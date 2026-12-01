@@ -700,6 +700,22 @@ func TestTheOutputBoundsFollowThePicturesOrientation(t *testing.T) {
 	}
 }
 
+// A renderer uploads the whole picture and samples the crop from it.
+func TestTexCoordsPlaceTheCropInTheWholePicture(t *testing.T) {
+	s := Sample{Width: 720, Height: 1280, Crop: image.Rect(64, 320, 424, 960)}
+	if u0, v0, u1, v1 := s.TexCoords(); u0 != 64.0/720 || v0 != 0.25 || u1 != 424.0/720 || v1 != 0.75 {
+		t.Fatalf("crop %v of 720x1280: %v %v %v %v", s.Crop, u0, v0, u1, v1)
+	}
+	// A mirrored picture is sampled right to left.
+	s.Mirrored = true
+	if u0, v0, u1, v1 := s.TexCoords(); u0 != 424.0/720 || v0 != 0.25 || u1 != 64.0/720 || v1 != 0.75 {
+		t.Fatalf("mirrored: %v %v %v %v", u0, v0, u1, v1)
+	}
+	if u0, v0, u1, v1 := (Sample{}).TexCoords(); u0 != 0 || v0 != 0 || u1 != 1 || v1 != 1 {
+		t.Fatalf("no frame: %v %v %v %v", u0, v0, u1, v1)
+	}
+}
+
 func TestAFrontCameraIsMirroredUnlessToldOtherwise(t *testing.T) {
 	for _, tc := range []struct {
 		reported any

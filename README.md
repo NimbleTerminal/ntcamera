@@ -106,15 +106,18 @@ s, err := cam.Latest()
 if err != nil { return err }
 if s.Seq != 0 && s.Seq != last {
     last = s.Seq
-    // Hand s.Source, the video element, to the browser. For WebGPU:
+    // Hand s.Source, the video element, to the browser whole. For WebGPU:
     // queue.copyExternalImageToTexture(
-    //     {source: s.Source, origin: [s.Crop.Min.X, s.Crop.Min.Y]},
-    //     {texture}, [s.Crop.Dx(), s.Crop.Dy()])
-    // and flip U in the shader when s.Mirrored is set.
+    //     {source: s.Source}, {texture}, [s.Width, s.Height])
+    // Then draw with these texture coordinates. They select the crop and
+    // run right to left when the picture is mirrored.
+    left, top, right, bottom := s.TexCoords()
 }
 ```
 
-`Sample.Seq` goes up by one for each camera frame and `Sample.Width` and `Height` give the camera picture's size. `Latest` and `Next` describe a frame identically, so the crop and mirror a caller applies to `Source` show the same picture as `Image`. The video element shows its newest frame at the moment of the upload, so upload in the same turn of the event loop as the `Latest` call. `ntcamera/browser` does not touch the GPU.
+Upload the whole picture and crop when sampling. Copying only the crop rectangle, by giving `copyExternalImageToTexture` an origin and a smaller size, killed the page in Safari 27.2 on an iPhone. The whole-picture upload ran there at 30 frames a second and about 3.5 ms a call.
+
+`Sample.Seq` goes up by one for each camera frame and `Sample.Width` and `Height` give the camera picture's size. `Latest` and `Next` describe a frame identically, so the crop and mirror a caller applies when sampling `Source` show the same picture as `Image`. The video element shows its newest frame at the moment of the upload, so upload in the same turn of the event loop as the `Latest` call. `ntcamera/browser` does not touch the GPU.
 
 ```go
 for {
@@ -167,7 +170,8 @@ The camera page is a plain web page for trying `ntcamera/browser` on a phone or 
 Choose how frames are taken and the page reports what each costs:
 
 - **Next** and **Frame** copy every picture into Go memory.
-- **Latest: video element to a GPU texture** and **Latest: VideoFrame to a GPU texture** run a render loop on `Latest` and upload the crop rectangle with WebGPU's `copyExternalImageToTexture`. No pixels pass through Go. The upload is in the page's own script. `ntcamera/browser` does not touch the GPU.
+- **Latest: whole video picture to a GPU texture** and **Latest: whole VideoFrame to a GPU texture** run a render loop on `Latest` and upload the picture with WebGPU's `copyExternalImageToTexture`. No pixels pass through Go. The upload is in the page's own script. `ntcamera/browser` does not touch the GPU.
+- **Latest: crop as a partial copy** uploads only the crop rectangle. It is there to check a browser: it kills the page in Safari 27.2 on an iPhone.
 
 The log records what the browser does to the stream: track mute and end, size changes, rotation, and the page being hidden. The page cannot see the permission prompt or the camera indicator, so it has buttons to record what you saw. **Send report** posts the log to the machine serving the page, which appends it to `bin/page-reports.jsonl`. [Camera page source](examples/camerapage)
 
