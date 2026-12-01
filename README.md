@@ -71,7 +71,7 @@ For a device-bound session, use `StartSession(cfg, mode, image.Pt(320, 180), onS
 
 ### Browser capture
 
-Call `browser.Open` in a goroutine from a user-initiated action on a secure origin. Supply a browser device ID to select a particular camera, or set `Facing` to `FacingUser` or `FacingEnvironment` to prefer a phone's front or rear camera, or leave both empty for the browser default. Width and height are acquisition preferences and hard output bounds. `FrameRate` is a preference too. `cam.Settings()` reports the size, rate, facing, device ID and label the browser gave. A phone delivers a portrait picture when held upright and changes the size when rotated, so read `Settings` again when the size matters. `cam.Video()` returns the playing video element for code that uploads it to a GPU texture itself. Poll `Frame` from the UI tick. It returns an owned image for a new playback time, nil while waiting, or EOF when the stream ends. Close the camera when hiding or removing the source. Cancellation during a permission prompt also disposes of a late grant. `Open` returns once the first picture is ready, and `cam.Startup()` says how long that took.
+Call `browser.Open` in a goroutine from a user-initiated action on a secure origin. Supply a browser device ID to select a particular camera, or set `Facing` to `FacingUser` or `FacingEnvironment` to prefer a phone's front or rear camera, or leave both empty for the browser default. Width and height are acquisition preferences and hard output bounds. `FrameRate` is a preference too. `cam.Settings()` reports the size, rate, facing, device ID and label the browser gave. A phone delivers a portrait picture when held upright and changes the size when rotated, so read `Settings` again when the size matters. `cam.Video()` returns the playing video element for code that uploads it to a GPU texture itself. Poll `Frame` from the UI tick. It returns an owned image for each new camera frame, nil while waiting, or EOF when the stream ends. Close the camera when hiding or removing the source. Cancellation during a permission prompt also disposes of a late grant. `Open` returns once the first picture is ready, and `cam.Startup()` says how long that took.
 
 To settle permission before the picture is needed, call `browser.Request`. It prompts the user and turns the camera off again at once. `cam.Pause()` turns an open camera off, which also clears the camera indicator, and `cam.Resume(ctx)` turns it on again with the same options. The video element stays the same across a pause. Measured on an iPhone, Safari did not prompt again for `Open` after `Request` in the same page load, and a resume took about 0.4 seconds.
 
@@ -96,6 +96,25 @@ for {
 ```
 
 To receive every frame with its time, call `Next` in a loop in place of polling. It waits for the next frame the browser presents and returns a `Sample`. `Sample.Time` is on the page's `performance.now()` timeline and `Sample.Kind` says what it measures: `TimeCapture` where the browser reports when the camera captured the frame, `TimePresentation` where it reports only when the frame reached the compositor, and `TimeDelivery` where it offers no per-frame callback and `Next` polls. `Sample.Dropped` counts frames the browser presented that the caller did not receive. A browser may pause or slow frame callbacks for a hidden page. When they stop arriving, `Next` polls until they resume, and the frames missed meanwhile are added to `Dropped` at the next callback.
+
+Set `Options.Aspect` to crop the picture to a shape, given as width over height. The crop is the largest centered rectangle of that shape. `Options.Mirror` flips the picture left to right. By default a front camera is mirrored and any other is not. `Frame` and `Next` return pixels with both already applied, in one canvas draw.
+
+A renderer that uploads to its own GPU texture can skip the copy. `cam.Latest()` describes the newest frame and copies nothing. Call it from the render loop:
+
+```go
+s, err := cam.Latest()
+if err != nil { return err }
+if s.Seq != 0 && s.Seq != last {
+    last = s.Seq
+    // Hand s.Source, the video element, to the browser. For WebGPU:
+    // queue.copyExternalImageToTexture(
+    //     {source: s.Source, origin: [s.Crop.Min.X, s.Crop.Min.Y]},
+    //     {texture}, [s.Crop.Dx(), s.Crop.Dy()])
+    // and flip U in the shader when s.Mirrored is set.
+}
+```
+
+`Sample.Seq` goes up by one for each camera frame and `Sample.Width` and `Height` give the camera picture's size. `Latest` and `Next` describe a frame identically, so the crop and mirror a caller applies to `Source` show the same picture as `Image`. The video element shows its newest frame at the moment of the upload, so upload in the same turn of the event loop as the `Latest` call. `ntcamera/browser` does not touch the GPU.
 
 ```go
 for {
@@ -143,12 +162,12 @@ The macOS build uses Go, the Swift compiler and SDK selected by `xcrun`, and `co
 
 ## Camera page for a phone
 
-The camera page is a plain web page for trying `ntcamera/browser` on a phone or tablet. It has no terminal. **Request** asks for permission and leaves the camera off. **Start** opens the camera, **Pause** turns it off, **Resume** turns it on again, and **Close** releases it. The page shows a mirrored preview, the camera's state, and the size, rate and facing the browser gave.
+The camera page is a plain web page for trying `ntcamera/browser` on a phone or tablet. It has no terminal. **Request** asks for permission and leaves the camera off. **Start** opens the camera, **Pause** turns it off, **Resume** turns it on again, and **Close** releases it. The page shows a preview cropped and mirrored as the package says, the camera's state, and the size, rate and facing the browser gave.
 
 Choose how frames are taken and the page reports what each costs:
 
 - **Next** and **Frame** copy every picture into Go memory.
-- **video element to a GPU texture** and **VideoFrame to a GPU texture** upload with WebGPU's `copyExternalImageToTexture`, and no pixels pass through Go. The upload is in the page's own script. `ntcamera/browser` does not touch the GPU.
+- **Latest: video element to a GPU texture** and **Latest: VideoFrame to a GPU texture** run a render loop on `Latest` and upload the crop rectangle with WebGPU's `copyExternalImageToTexture`. No pixels pass through Go. The upload is in the page's own script. `ntcamera/browser` does not touch the GPU.
 
 The log records what the browser does to the stream: track mute and end, size changes, rotation, and the page being hidden. The page cannot see the permission prompt or the camera indicator, so it has buttons to record what you saw. **Send report** posts the log to the machine serving the page, which appends it to `bin/page-reports.jsonl`. [Camera page source](examples/camerapage)
 

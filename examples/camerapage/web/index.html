@@ -30,13 +30,14 @@
 <div class="row">
   <label>Camera <select id="facing"><option value="user">front</option><option value="environment">rear</option><option value="any">browser's choice</option></select></label>
   <label>Size <select id="size"><option>1280x720</option><option>720x1280</option><option>640x360</option><option>360x640</option></select></label>
+  <label>Shape <select id="aspect"><option value="0.4615">tall, 9 to 19.5</option><option value="1">square</option><option value="0">the camera's</option></select></label>
 </div>
 <div class="row">
   <label>Take frames by <select id="path">
     <option value="next">Next: every frame, copied to Go</option>
     <option value="frame">Frame: polled, copied to Go</option>
-    <option value="gpu-video">video element to a GPU texture</option>
-    <option value="gpu-videoframe">VideoFrame to a GPU texture</option>
+    <option value="gpu-video">Latest: video element to a GPU texture</option>
+    <option value="gpu-videoframe">Latest: VideoFrame to a GPU texture</option>
     <option value="off">nothing (preview only)</option>
   </select></label>
 </div>

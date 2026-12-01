@@ -72,6 +72,7 @@ func (p *page) options() browser.Options {
 	opts := browser.Options{FrameRate: 30}
 	opts.Width, _ = strconv.Atoi(w)
 	opts.Height, _ = strconv.Atoi(h)
+	opts.Aspect, _ = strconv.ParseFloat(element("aspect").Get("value").String(), 64)
 	switch element("facing").Get("value").String() {
 	case "user":
 		opts.Facing = browser.FacingUser
@@ -147,7 +148,7 @@ func (p *page) start() {
 
 func (p *page) watchPage() {
 	attach := element("attach").Get("checked").Bool()
-	global.Call("pageWatch", p.cam.Video(), attach, p.options().Facing == browser.FacingUser)
+	global.Call("pageWatch", p.cam.Video(), attach)
 }
 
 // pause turns the camera off and keeps it for Resume.
@@ -212,7 +213,7 @@ func (p *page) run(pressed float64, verb string) {
 	case "frame":
 		go takeFrame(ctx, p.cam, m)
 	case "gpu-video", "gpu-videoframe":
-		go takeGPU(ctx, p.cam, m, path == "gpu-videoframe")
+		takeGPU(ctx, m, p.cam, path == "gpu-videoframe")
 	}
 }
 
@@ -228,7 +229,7 @@ func takeNext(ctx context.Context, cam *browser.Camera, m *meter) {
 			return
 		}
 		t := now()
-		m.detail = fmt.Sprintf("%s, out %dx%d, dropped %d", kinds[s.Kind], s.Image.Rect.Dx(), s.Image.Rect.Dy(), s.Dropped)
+		m.detail = fmt.Sprintf("%s, out %dx%d of %dx%d, dropped %d", kinds[s.Kind], s.Image.Rect.Dx(), s.Image.Rect.Dy(), s.Width, s.Height, s.Dropped)
 		m.add(t, 1, t-float64(s.Time)/float64(time.Millisecond), 0, "lag")
 	}
 }
@@ -259,48 +260,61 @@ func takeFrame(ctx context.Context, cam *browser.Camera, m *meter) {
 	}
 }
 
-// takeGPU has the page upload the video element, or a VideoFrame made from
-// it, to a WebGPU texture. No pixels pass through Go.
-func takeGPU(ctx context.Context, cam *browser.Camera, m *meter, videoFrame bool) {
-	global.Call("pageGPUStart", cam.Video(), videoFrame)
-	defer global.Call("pageGPUStop")
-	tick := time.NewTicker(250 * time.Millisecond)
-	defer tick.Stop()
+// takeGPU is a renderer's loop without the drawing. On each animation frame
+// it asks Latest for the newest camera frame and, when that is a new one, has
+// the page upload the source's crop rectangle to a WebGPU texture. No pixels
+// pass through Go.
+func takeGPU(ctx context.Context, m *meter, cam *browser.Camera, videoFrame bool) {
+	run := global.Call("pageGPUStart")
+	var seq uint64
 	failed := ""
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-tick.C:
+	var frame js.Func
+	frame = js.FuncOf(func(js.Value, []js.Value) any {
+		if ctx.Err() != nil {
+			global.Call("pageGPUStop", run)
+			frame.Release()
+			return nil
 		}
-		got := global.Call("pageGPUTake")
+		global.Call("requestAnimationFrame", frame)
+		s, err := cam.Latest()
+		if err != nil || s.Seq == 0 || s.Seq == seq {
+			return nil
+		}
+		cost := global.Call("pageGPUUpload", run, s.Source, s.Crop.Min.X, s.Crop.Min.Y, s.Crop.Dx(), s.Crop.Dy(), videoFrame).Float()
+		got := global.Call("pageGPUTake", run)
 		if text := got.Get("error").String(); text != "" && text != failed {
 			failed = text
 			logf("GPU upload failed: %s", text)
 		}
-		if n := got.Get("frames").Int(); n > 0 {
-			m.detail = "texture " + got.Get("size").String()
-			if done := got.Get("doneCount").Int(); done > 0 {
-				m.detail += fmt.Sprintf(", GPU finished after %.1f ms", got.Get("doneSum").Float()/float64(done))
-			}
-			t := now()
-			if !m.started {
-				// The page noted when the first upload ran. This loop
-				// only looks four times a second.
-				t = got.Get("firstAt").Float()
-			}
-			m.add(t, n, got.Get("costSum").Float(), got.Get("costMax").Float(), "upload call")
+		if cost < 0 {
+			return nil
 		}
-	}
+		skipped := ""
+		if seq != 0 && s.Seq > seq+1 {
+			m.skipped += s.Seq - seq - 1
+		}
+		if m.skipped > 0 {
+			skipped = fmt.Sprintf(", skipped %d", m.skipped)
+		}
+		seq = s.Seq
+		if done := got.Get("doneCount").Int(); done > 0 {
+			m.done = fmt.Sprintf(", GPU finished after %.1f ms", got.Get("doneSum").Float()/float64(done))
+		}
+		m.detail = fmt.Sprintf("texture %dx%d of %dx%d%s%s", s.Crop.Dx(), s.Crop.Dy(), s.Width, s.Height, skipped, m.done)
+		m.add(now(), 1, cost, 0, "upload call")
+		return nil
+	})
+	global.Call("requestAnimationFrame", frame)
 }
 
 // meter counts frames and what each cost over the last second for the status
 // line and over five seconds for the log.
 type meter struct {
-	path, verb, detail, unit string
-	pressed, last            float64
-	started                  bool
-	second, five             window
+	path, verb, detail, unit, done string
+	skipped                        uint64
+	pressed, last                  float64
+	started                        bool
+	second, five                   window
 }
 
 type window struct {
@@ -338,13 +352,7 @@ func (m *meter) take(w *window, seconds float64) string {
 	if w.frames == 0 {
 		return fmt.Sprintf("path %s: no frames", m.path)
 	}
-	rate := "fps"
-	if m.path == "frame" {
-		// A poll can read one camera frame twice, so this is not the
-		// camera's rate.
-		rate = "reads a second"
-	}
-	text := fmt.Sprintf("path %s: %.1f %s, %s mean %.2f ms, max %.2f ms, %s", m.path, float64(w.frames)/seconds, rate, m.unit, w.sum/float64(w.frames), w.max, m.detail)
+	text := fmt.Sprintf("path %s: %.1f fps, %s mean %.2f ms, max %.2f ms, %s", m.path, float64(w.frames)/seconds, m.unit, w.sum/float64(w.frames), w.max, m.detail)
 	*w = window{}
 	return text
 }
@@ -375,6 +383,9 @@ func watch(ctx context.Context, cam *browser.Camera, m *meter) {
 		if got != settings {
 			settings = got
 			logf("settings: %dx%d at %.4g fps, facing %v, label %q", got.Width, got.Height, got.FrameRate, got.Facing, got.Label)
+		}
+		if s, err := cam.Latest(); err == nil && s.Seq != 0 {
+			global.Call("pageView", s.Crop.Min.X, s.Crop.Min.Y, s.Crop.Dx(), s.Crop.Dy(), s.Mirrored)
 		}
 		if n%4 != 0 {
 			continue

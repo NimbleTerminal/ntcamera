@@ -62,7 +62,7 @@ navigator.mediaDevices?.addEventListener?.("devicechange", () => pageLog("device
 // One open camera is watched at a time.
 let watched = null;
 
-globalThis.pageWatch = (video, attach, mirror) => {
+globalThis.pageWatch = (video, attach) => {
   pageUnwatch();
   const undo = [];
   const on = (target, type, fn) => {
@@ -79,112 +79,109 @@ globalThis.pageWatch = (video, attach, mirror) => {
     undo.push(() => video.remove());
   }
   pageLog(attach ? "the video element is attached to the page" : "the video element is not attached to the page");
-  watched = {video, mirror, undo};
+  watched = {video, undo};
   requestAnimationFrame(draw);
 };
+
+// Go says which part of the camera picture to show and whether to flip it,
+// as the package's Sample does.
+let view = null;
+globalThis.pageView = (x, y, w, h, mirrored) => { view = {x, y, w, h, mirrored}; };
 
 globalThis.pageUnwatch = () => {
   if (!watched) return;
   for (const fn of watched.undo) fn();
   watched = null;
-  const view = byId("view");
-  view.getContext("2d").clearRect(0, 0, view.width, view.height);
+  view = null;
+  const canvas = byId("view");
+  canvas.getContext("2d").clearRect(0, 0, canvas.width, canvas.height);
 };
 
-// The preview shows the middle of the picture at the canvas's tall shape,
-// mirrored for a front camera.
+// The preview draws the part of the picture the package says to show, flipped
+// when it says so, letterboxed in the canvas.
 function draw() {
   if (!watched) return;
   requestAnimationFrame(draw);
-  const {video, mirror} = watched;
-  const vw = video.videoWidth, vh = video.videoHeight;
-  if (!byId("preview").checked || !vw || !vh) return;
-  const view = byId("view"), g = view.getContext("2d");
-  let sw = vw, sh = vh;
-  if (vw * view.height > vh * view.width) sw = vh * view.width / view.height;
-  else sh = vw * view.height / view.width;
-  g.setTransform(mirror ? -1 : 1, 0, 0, 1, mirror ? view.width : 0, 0);
-  g.drawImage(video, (vw - sw) / 2, (vh - sh) / 2, sw, sh, 0, 0, view.width, view.height);
+  const {video} = watched;
+  if (!byId("preview").checked || !view || !video.videoWidth) return;
+  const canvas = byId("view"), g = canvas.getContext("2d");
+  const scale = Math.min(canvas.width / view.w, canvas.height / view.h);
+  const w = view.w * scale, h = view.h * scale;
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  g.clearRect(0, 0, canvas.width, canvas.height);
+  g.setTransform(view.mirrored ? -1 : 1, 0, 0, 1, view.mirrored ? canvas.width : 0, 0);
+  g.drawImage(video, view.x, view.y, view.w, view.h, (canvas.width - w) / 2, (canvas.height - h) / 2, w, h);
 }
 
-// The upload a WebGPU renderer would make each frame. The texture is never
-// drawn. The count and cost collect here until Go takes them.
-let gpu = null;
-
-globalThis.pageGPUStart = (video, useVideoFrame) => {
-  pageGPUStop();
-  const run = gpu = {frames: 0, costSum: 0, costMax: 0, doneSum: 0, doneCount: 0, firstAt: 0, error: "", size: "", stopped: false};
+// The upload a WebGPU renderer makes for each new frame. Go calls
+// pageGPUUpload from its render loop with the source and crop that Latest
+// gave. The texture is never drawn. pageGPUStart returns the run that the
+// other calls take, so a loop that is ending cannot stop its successor.
+globalThis.pageGPUStart = () => {
+  const run = {device: null, texture: null, waiting: false, stopped: false, doneSum: 0, doneCount: 0, error: ""};
   (async () => {
-    let device;
     try {
       if (!navigator.gpu) throw new Error("this browser has no WebGPU");
       const adapter = await navigator.gpu.requestAdapter();
       if (!adapter) throw new Error("no WebGPU adapter");
-      device = await adapter.requestDevice();
+      const device = await adapter.requestDevice();
+      device.addEventListener("uncapturederror", e => { run.error = e.error.message; });
+      if (run.stopped) device.destroy();
+      else run.device = device;
     } catch (e) {
       run.error = String(e.message || e);
-      return;
     }
-    device.addEventListener("uncapturederror", e => { run.error = e.error.message; });
-    let texture = null, waiting = false;
-    const schedule = () => video.requestVideoFrameCallback ? video.requestVideoFrameCallback(step) : requestAnimationFrame(step);
-    const step = () => {
-      if (run.stopped) {
-        texture?.destroy();
-        device.destroy();
-        return;
-      }
-      schedule();
-      const w = video.videoWidth, h = video.videoHeight;
-      if (!w || !h) return;
-      try {
-        if (!texture || texture.width !== w || texture.height !== h) {
-          texture?.destroy();
-          texture = device.createTexture({
-            size: [w, h],
-            format: "rgba8unorm",
-            usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
-          });
-          run.size = `${w}x${h}`;
-        }
-        const start = performance.now();
-        const frame = useVideoFrame ? new VideoFrame(video) : null;
-        device.queue.copyExternalImageToTexture({source: frame ?? video}, {texture}, [w, h]);
-        frame?.close();
-        const cost = performance.now() - start;
-        run.firstAt ||= start;
-        run.frames++;
-        run.costSum += cost;
-        run.costMax = Math.max(run.costMax, cost);
-        if (!waiting) {
-          waiting = true;
-          device.queue.onSubmittedWorkDone().then(() => {
-            run.doneSum += performance.now() - start;
-            run.doneCount++;
-            waiting = false;
-          });
-        }
-      } catch (e) {
-        run.error = `${e.name}: ${e.message}`;
-        run.stopped = true;
-        texture?.destroy();
-        device.destroy();
-      }
-    };
-    schedule();
   })();
+  return run;
 };
 
-globalThis.pageGPUTake = () => {
-  if (!gpu) return {frames: 0, costSum: 0, costMax: 0, doneSum: 0, doneCount: 0, firstAt: 0, error: "", size: ""};
-  const taken = {...gpu};
-  gpu.frames = gpu.costSum = gpu.costMax = gpu.doneSum = gpu.doneCount = 0;
+// pageGPUUpload copies the w by h rectangle at (x, y) of source into a texture
+// of that size and returns what the call cost in milliseconds, or -1 when the
+// device is not ready or the upload failed.
+globalThis.pageGPUUpload = (run, source, x, y, w, h, useVideoFrame) => {
+  if (!run.device || run.error) return -1;
+  try {
+    if (!run.texture || run.texture.width !== w || run.texture.height !== h) {
+      run.texture?.destroy();
+      run.texture = run.device.createTexture({
+        size: [w, h],
+        format: "rgba8unorm",
+        usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+      });
+    }
+    const start = performance.now();
+    const frame = useVideoFrame ? new VideoFrame(source) : null;
+    run.device.queue.copyExternalImageToTexture({source: frame ?? source, origin: [x, y]}, {texture: run.texture}, [w, h]);
+    frame?.close();
+    const cost = performance.now() - start;
+    if (!run.waiting) {
+      run.waiting = true;
+      run.device.queue.onSubmittedWorkDone().then(() => {
+        run.doneSum += performance.now() - start;
+        run.doneCount++;
+        run.waiting = false;
+      });
+    }
+    return cost;
+  } catch (e) {
+    run.error = `${e.name}: ${e.message}`;
+    return -1;
+  }
+};
+
+// pageGPUTake returns the failure, if any, and how long the GPU took to finish
+// the uploads it was timed on since the last call.
+globalThis.pageGPUTake = run => {
+  const taken = {error: run.error, doneSum: run.doneSum, doneCount: run.doneCount};
+  run.doneSum = run.doneCount = 0;
   return taken;
 };
 
-globalThis.pageGPUStop = () => {
-  if (gpu) gpu.stopped = true;
-  gpu = null;
+globalThis.pageGPUStop = run => {
+  run.stopped = true;
+  run.texture?.destroy();
+  run.device?.destroy();
+  run.device = null;
 };
 
 for (const button of document.querySelectorAll("[data-seen]")) {
