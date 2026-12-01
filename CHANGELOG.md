@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add `browser.Request` to settle camera permission ahead of time, and `Camera.Pause`, `Camera.Resume` and `Camera.Startup`. `Open` now returns once the first picture is ready. Add `ErrNoCamera`, `ErrCameraInUse`, `ErrInsecureContext`, `ErrUnsupported` and `ErrStreamLost`, and the states `StatePaused` and `StateStarting`. `ErrDeviceUnavailable` still matches a missing or busy camera. A stream the browser ended now returns `ErrStreamLost`, which also matches `io.EOF`.
 - Add a plain camera page for phones in `examples/camerapage`, with `task page-serve` to host it on localhost or over HTTPS. It drives the camera's lifecycle, measures each way of taking a frame, and logs what the browser does to the stream.
 - Add `Facing` and `FrameRate` to `browser.Options` to prefer a front or rear camera and a capture rate. Add `Camera.Settings` to report the size, rate, facing, device ID and label the browser gave, and `Camera.Video` to return the playing video element.
 - `Session.Reconfigure` no longer turns on a paused or stopped camera. The new mode loads paused. Call `Play` to start it.

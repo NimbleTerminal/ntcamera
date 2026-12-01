@@ -6,6 +6,9 @@
 //
 // Frame polls for the newest picture. Next waits for each frame the browser
 // presents and reports when it was captured, where the browser says.
+//
+// Request settles permission ahead of time and leaves the camera off. Pause
+// turns an open camera off and Resume turns it on again.
 package browser
 
 import (
@@ -106,15 +109,42 @@ type Sample struct {
 
 // The failure reasons a caller can test for with errors.Is.
 var (
-	ErrPermissionDenied  = errors.New("ntcamera: camera permission denied")
+	// ErrPermissionDenied means the user, the site's stored permission or
+	// a permissions policy refused the camera.
+	ErrPermissionDenied = errors.New("ntcamera: camera permission denied")
+	// ErrNoCamera means no camera matches the request.
+	ErrNoCamera = errors.New("ntcamera: no such camera")
+	// ErrCameraInUse means a camera matched and could not be read, as when
+	// another program holds it.
+	ErrCameraInUse = errors.New("ntcamera: camera in use")
+	// ErrDeviceUnavailable covers both ErrNoCamera and ErrCameraInUse.
 	ErrDeviceUnavailable = errors.New("ntcamera: camera unavailable")
+	// ErrInsecureContext means the page is not a secure origin. Browsers
+	// offer the camera only over HTTPS or on localhost.
+	ErrInsecureContext = errors.New("ntcamera: the camera needs a page served over HTTPS or from localhost")
+	// ErrUnsupported means the browser lacks something capture needs.
+	ErrUnsupported = errors.New("ntcamera: this browser cannot capture video")
+	// ErrStreamLost means the browser or the device ended capture, as when
+	// the user revokes access or unplugs the camera. It also matches
+	// io.EOF, which a closed camera returns.
+	ErrStreamLost error = lost{}
 )
+
+type lost struct{}
+
+func (lost) Error() string        { return "ntcamera: camera stream lost" }
+func (lost) Is(target error) bool { return target == io.EOF }
+
+// unsupported is ErrUnsupported with the missing piece named.
+type unsupported string
+
+func (e unsupported) Error() string { return ErrUnsupported.Error() + ": " + string(e) }
+func (e unsupported) Unwrap() error { return ErrUnsupported }
 
 // Error is a media request the browser refused. Name is the DOM exception
 // name, such as NotAllowedError, or empty when the browser gave none. It
-// matches ErrPermissionDenied when the user, the site's permission or a
-// permissions policy refused the camera, and ErrDeviceUnavailable when no
-// matching camera could be opened.
+// matches ErrPermissionDenied, or ErrNoCamera or ErrCameraInUse together with
+// ErrDeviceUnavailable. Other names match none of them.
 type Error struct{ Name string }
 
 func (e *Error) Error() string {
@@ -128,8 +158,10 @@ func (e *Error) Is(target error) bool {
 	switch e.Name {
 	case "NotAllowedError", "SecurityError":
 		return target == ErrPermissionDenied
-	case "NotFoundError", "NotReadableError", "OverconstrainedError":
-		return target == ErrDeviceUnavailable
+	case "NotFoundError", "OverconstrainedError":
+		return target == ErrNoCamera || target == ErrDeviceUnavailable
+	case "NotReadableError":
+		return target == ErrCameraInUse || target == ErrDeviceUnavailable
 	}
 	return false
 }
@@ -147,6 +179,12 @@ const (
 	// StateEnded means capture is over: Close was called, the user revoked
 	// access, or the device went away.
 	StateEnded
+	// StatePaused means Pause stopped the camera and Resume can start it.
+	// The camera is off.
+	StatePaused
+	// StateStarting means Resume is waiting for the browser or for the
+	// first picture.
+	StateStarting
 )
 
 // State reads the camera's state from its tracks. Call it from the UI tick to
@@ -161,7 +199,14 @@ func (c *Camera) State() (state State) {
 		}
 	}()
 	defer catchJS(&err)
-	if c.closed || !c.stream.Get("active").Bool() {
+	switch {
+	case c.closed:
+		return StateEnded
+	case c.starting:
+		return StateStarting
+	case c.paused:
+		return StatePaused
+	case !c.stream.Get("active").Bool():
 		return StateEnded
 	}
 	state = StateEnded
@@ -179,7 +224,8 @@ func (c *Camera) State() (state State) {
 	return state
 }
 
-// Settings reads what the browser is delivering. It is zero after Close.
+// Settings reads what the browser is delivering. It is zero while the camera
+// is paused and after Close.
 func (c *Camera) Settings() (s Settings) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -190,7 +236,7 @@ func (c *Camera) Settings() (s Settings) {
 		}
 	}()
 	defer catchJS(&err)
-	if c.closed {
+	if c.closed || c.paused {
 		return s
 	}
 	if tracks := c.stream.Call("getTracks"); tracks.Length() > 0 {
@@ -254,6 +300,14 @@ type Camera struct {
 	closed                          bool
 	done                            chan struct{}
 
+	// The camera is off while paused, and stream is then undefined.
+	// starting is set while Resume waits. gen changes whenever Pause, Resume
+	// or Close begins, so a waiting Resume can tell it was overtaken.
+	constraints      map[string]any
+	paused, starting bool
+	gen              uint64
+	startup          time.Duration
+
 	// Frame callbacks, where the video element offers them. onFrame stays
 	// registered until Close. stalled is set while it is not being run.
 	paced     bool
@@ -266,9 +320,76 @@ type Camera struct {
 	dropped   uint64
 }
 
-// Open requests video-only access and waits for playback. If ctx expires while
-// permission is pending, a later grant is immediately stopped.
+var errOvertaken = errors.New("ntcamera: paused before the camera started")
+
+// mediaDevices finds the browser's capture interface.
+func mediaDevices() (js.Value, error) {
+	if secure := js.Global().Get("isSecureContext"); secure.Type() == js.TypeBoolean && !secure.Bool() {
+		return js.Undefined(), ErrInsecureContext
+	}
+	nav := js.Global().Get("navigator")
+	if !nav.Truthy() || !nav.Get("mediaDevices").Truthy() || nav.Get("mediaDevices").Get("getUserMedia").Type() != js.TypeFunction {
+		return js.Undefined(), unsupported("no getUserMedia")
+	}
+	return nav.Get("mediaDevices"), nil
+}
+
+func (opts Options) constraints() map[string]any {
+	video := map[string]any{}
+	if opts.Width > 0 {
+		video["width"] = opts.Width
+	}
+	if opts.Height > 0 {
+		video["height"] = opts.Height
+	}
+	if opts.DeviceID != "" {
+		video["deviceId"] = map[string]any{"exact": opts.DeviceID}
+	}
+	if opts.Facing != FacingAny {
+		video["facingMode"] = opts.Facing.String()
+	}
+	if opts.FrameRate > 0 {
+		video["frameRate"] = opts.FrameRate
+	}
+	return map[string]any{"video": video, "audio": false}
+}
+
+// Request asks the user for the camera and turns it off again at once. It
+// returns nil when access was granted. Use it to settle permission before the
+// picture is needed, then Open later. Width and Height may be zero.
+//
+// A browser that does not store the grant keeps it for the life of the page
+// only, so call Request and Open in the same page load. Like Open, call it in
+// a goroutine from a user-initiated action.
+func Request(ctx context.Context, opts Options) (err error) {
+	defer catchJS(&err)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	devices, err := mediaDevices()
+	if err != nil {
+		return err
+	}
+	stream, err := await(ctx, devices.Call("getUserMedia", opts.constraints()), stopTracks)
+	if err != nil {
+		return err
+	}
+	stopTracks(stream)
+	return nil
+}
+
+// Open requests video-only access and waits for the first picture. Startup
+// reports how long that took. If ctx expires while permission is pending, a
+// later grant is immediately stopped.
 func Open(ctx context.Context, opts Options) (camera *Camera, err error) {
+	var c *Camera
+	defer func() {
+		// Runs after catchJS, so a JavaScript failure also turns the
+		// camera off.
+		if err != nil && c != nil {
+			c.Close()
+		}
+	}()
 	defer catchJS(&err)
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -276,13 +397,12 @@ func Open(ctx context.Context, opts Options) (camera *Camera, err error) {
 	if opts.Width < 1 || opts.Height < 1 || opts.Width > 4096 || opts.Height > 4096 {
 		return nil, errors.New("ntcamera: invalid browser frame bounds")
 	}
-	nav := js.Global().Get("navigator")
-	if !nav.Truthy() || !nav.Get("mediaDevices").Truthy() || nav.Get("mediaDevices").Get("getUserMedia").Type() != js.TypeFunction {
-		return nil, errors.New("ntcamera: getUserMedia unavailable in this context")
+	if _, err := mediaDevices(); err != nil {
+		return nil, err
 	}
 	doc := js.Global().Get("document")
 	if !doc.Truthy() {
-		return nil, errors.New("ntcamera: browser document unavailable")
+		return nil, unsupported("no document")
 	}
 	video := doc.Call("createElement", "video")
 	video.Set("muted", true)
@@ -290,41 +410,151 @@ func Open(ctx context.Context, opts Options) (camera *Camera, err error) {
 	canvas := doc.Call("createElement", "canvas")
 	graphics := canvas.Call("getContext", "2d", map[string]any{"alpha": false, "willReadFrequently": true})
 	if !graphics.Truthy() {
-		return nil, errors.New("ntcamera: 2D canvas unavailable")
+		return nil, unsupported("no 2D canvas")
 	}
-	constraints := map[string]any{"width": opts.Width, "height": opts.Height}
-	if opts.DeviceID != "" {
-		constraints["deviceId"] = map[string]any{"exact": opts.DeviceID}
-	}
-	if opts.Facing != FacingAny {
-		constraints["facingMode"] = opts.Facing.String()
-	}
-	if opts.FrameRate > 0 {
-		constraints["frameRate"] = opts.FrameRate
-	}
-	promise := nav.Get("mediaDevices").Call("getUserMedia", map[string]any{"video": constraints, "audio": false})
-	stream, err := await(ctx, promise, stopTracks)
-	if err != nil {
+	c = &Camera{video: video, canvas: canvas, graphics: graphics, width: opts.Width, height: opts.Height, lastTime: -1, done: make(chan struct{}), constraints: opts.constraints(), paused: true}
+	if err := c.Resume(ctx); err != nil {
 		return nil, err
 	}
-	c := &Camera{stream: stream, video: video, canvas: canvas, graphics: graphics, width: opts.Width, height: opts.Height, lastTime: -1, done: make(chan struct{})}
-	ready := false
-	defer func() {
-		if !ready {
-			c.Close()
-		}
-	}()
-	video.Set("srcObject", stream)
-	if _, err := await(ctx, video.Call("play"), nil); err != nil {
-		return nil, err
-	}
-	if video.Get("requestVideoFrameCallback").Type() == js.TypeFunction {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.closed && video.Get("requestVideoFrameCallback").Type() == js.TypeFunction {
 		c.onFrame = js.FuncOf(c.frameCallback)
 		c.handle = video.Call("requestVideoFrameCallback", c.onFrame)
 		c.paced = true
 	}
-	ready = true
 	return c, nil
+}
+
+// Pause turns the camera off: it stops the track, which also clears the
+// browser's and the system's camera indicator. Frame then returns nil and Next
+// waits. Resume turns the camera on again. Pausing a paused or closed camera
+// does nothing.
+func (c *Camera) Pause() (err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	defer catchJS(&err)
+	if c.closed || c.paused && !c.starting {
+		return nil
+	}
+	c.gen++
+	c.starting = false
+	c.release()
+	return nil
+}
+
+// release stops the tracks and detaches the stream. The caller holds mu.
+func (c *Camera) release() {
+	c.paused = true
+	stream := c.stream
+	c.stream = js.Undefined()
+	if stream.Truthy() {
+		stopTracks(stream)
+	}
+	c.video.Set("srcObject", js.Null())
+}
+
+// Resume turns a paused camera on with the options given to Open and waits
+// for the first picture. Startup reports how long that took. The browser may
+// ask the user again. Resuming a live camera does nothing. If Pause or Close
+// is called meanwhile, Resume stops what it started and returns an error.
+// Like Open, call it in a goroutine when in a syscall/js event handler.
+func (c *Camera) Resume(ctx context.Context) (err error) {
+	defer catchJS(&err)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	switch {
+	case c.closed:
+		c.mu.Unlock()
+		return io.EOF
+	case c.starting:
+		c.mu.Unlock()
+		return errors.New("ntcamera: the camera is already starting")
+	case !c.paused:
+		c.mu.Unlock()
+		return nil
+	}
+	c.starting = true
+	c.gen++
+	gen := c.gen
+	c.mu.Unlock()
+	began := time.Now()
+	err = c.start(ctx, gen)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.gen != gen {
+		// Pause or Close took over and has already released the stream.
+		if c.closed {
+			return io.EOF
+		}
+		return errOvertaken
+	}
+	c.starting = false
+	if err != nil {
+		c.release()
+		return err
+	}
+	c.lastTime, c.presented, c.polled = -1, 0, 0
+	c.startup = time.Since(began)
+	return nil
+}
+
+// start acquires a stream and plays it until the first picture is ready. It
+// returns early, with any error, once gen is no longer current.
+func (c *Camera) start(ctx context.Context, gen uint64) error {
+	devices, err := mediaDevices()
+	if err != nil {
+		return err
+	}
+	stream, err := await(ctx, devices.Call("getUserMedia", c.constraints), stopTracks)
+	if err != nil {
+		return err
+	}
+	c.mu.Lock()
+	if c.gen != gen {
+		c.mu.Unlock()
+		stopTracks(stream)
+		return errOvertaken
+	}
+	c.stream, c.paused = stream, false
+	c.video.Set("srcObject", stream)
+	play := c.video.Call("play")
+	c.mu.Unlock()
+	if _, err := await(ctx, play, nil); err != nil {
+		return err
+	}
+	tick := time.NewTicker(5 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		c.mu.Lock()
+		current := c.gen == gen
+		lost := current && !c.stream.Get("active").Bool()
+		ready := current && c.video.Get("readyState").Int() >= 2 && c.video.Get("videoWidth").Int() > 0
+		c.mu.Unlock()
+		switch {
+		case !current:
+			return errOvertaken
+		case lost:
+			return ErrStreamLost
+		case ready:
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-tick.C:
+		}
+	}
+}
+
+// Startup reports how long the last Open or Resume took, from the call to the
+// first picture. It includes any time the user spent at a permission prompt.
+func (c *Camera) Startup() time.Duration {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.startup
 }
 
 func stopTracks(stream js.Value) {
@@ -401,7 +631,9 @@ func await(ctx context.Context, promise js.Value, discard func(js.Value)) (js.Va
 }
 
 // Frame samples the current video into an owned RGBA image. It returns nil,
-// nil before a sample is ready or while the playback time is unchanged.
+// nil before a sample is ready, while the playback time is unchanged, and
+// while the camera is paused. After Close it returns io.EOF. When the browser
+// or the device ended capture it returns ErrStreamLost.
 func (c *Camera) Frame() (img *image.RGBA, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -410,8 +642,13 @@ func (c *Camera) Frame() (img *image.RGBA, err error) {
 
 func (c *Camera) poll() (img *image.RGBA, err error) {
 	defer catchJS(&err)
-	if c.closed || !c.stream.Get("active").Bool() {
+	switch {
+	case c.closed:
 		return nil, io.EOF
+	case c.paused || c.starting:
+		return nil, nil
+	case !c.stream.Get("active").Bool():
+		return nil, ErrStreamLost
 	}
 	if c.video.Get("readyState").Int() < 2 {
 		return nil, nil
@@ -456,7 +693,8 @@ func (c *Camera) read() (*image.RGBA, error) {
 // inside that callback, so Image and Time describe the same frame. Elsewhere,
 // and whenever those callbacks stop arriving, it polls as Frame
 // does, reports the time of the read, and can return one picture twice.
-// Close ends a waiting call with io.EOF. Only one call may wait at a time.
+// While the camera is paused it waits. Close ends a waiting call with io.EOF.
+// Only one call may wait at a time.
 func (c *Camera) Next(ctx context.Context) (Sample, error) {
 	if err := ctx.Err(); err != nil {
 		return Sample{}, err
@@ -555,11 +793,11 @@ func (c *Camera) frameCallback(_ js.Value, args []js.Value) any {
 func (c *Camera) presentedFrame(args []js.Value) (s Sample, err error) {
 	defer catchJS(&err)
 	c.handle = c.video.Call("requestVideoFrameCallback", c.onFrame)
-	if c.waiter == nil || len(args) < 2 || args[1].Type() != js.TypeObject {
+	if c.waiter == nil || c.paused || c.starting || len(args) < 2 || args[1].Type() != js.TypeObject {
 		return s, nil
 	}
 	if !c.stream.Get("active").Bool() {
-		return s, io.EOF
+		return s, ErrStreamLost
 	}
 	if s.Image, err = c.read(); s.Image == nil {
 		return s, err
@@ -619,9 +857,10 @@ func (c *Camera) Close() (err error) {
 	defer catchJS(&err)
 	if !c.closed {
 		c.closed = true
+		c.gen++
+		c.starting = false
 		close(c.done)
-		stopTracks(c.stream)
-		c.video.Set("srcObject", js.Null())
+		c.release()
 		c.stopCallbacks()
 	}
 	return nil

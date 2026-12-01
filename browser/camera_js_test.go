@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"slices"
 	"syscall/js"
 	"testing"
 	"time"
@@ -15,14 +16,18 @@ import (
 func installMock(frameCallbacks bool) js.Value {
 	return js.Global().Call("eval", `(frameCallbacks => {
 		const nav = globalThis.navigator ??= {};
-		const mock = {stops: 0, cancelled: 0, pending: null};
-		const track = {readyState: "live", muted: false, label: "Mock Camera", stop: () => mock.stops++};
+		const mock = {stops: 0, cancelled: 0, requests: 0, elements: 0, pending: null};
 		mock.settings = {width: 8, height: 4, frameRate: 30, facingMode: "user", deviceId: "selected"};
-		track.getSettings = () => mock.settings;
-		mock.track = track;
-		const stream = {active: true, getTracks: () => [track]};
-		mock.stream = stream;
-		mock.grant = () => mock.resolve(stream);
+		// Every grant is a new stream with a new track, as in a browser.
+		const grant = () => {
+			const track = {readyState: "live", muted: false, label: "Mock Camera", getSettings: () => mock.settings};
+			const stream = {active: true, getTracks: () => [track]};
+			track.stop = () => { mock.stops++; track.readyState = "ended"; stream.active = false; };
+			mock.track = track;
+			mock.stream = stream;
+			return stream;
+		};
+		mock.grant = () => mock.resolve(grant());
 		const video = {currentTime: 1, videoWidth: 8, videoHeight: 4, readyState: 2, play: () => ({then: resolve => resolve()})};
 		if (frameCallbacks) {
 			video.requestVideoFrameCallback = callback => { mock.pending = callback; return 7; };
@@ -37,12 +42,13 @@ func installMock(frameCallbacks bool) js.Value {
 		mock.video = video;
 		const graphics = {drawImage() {}, getImageData(x,y,w,h) { return {data: new Uint8ClampedArray(w*h*4).fill(255)} }};
 		const canvas = {width: 0, height: 0, getContext: () => graphics};
-		globalThis.document = {createElement: tag => tag === "video" ? video : canvas};
+		globalThis.document = {createElement: tag => { mock.elements++; return tag === "video" ? video : canvas; }};
 		nav.mediaDevices = {getUserMedia: opts => {
 			mock.constraints = opts;
+			mock.requests++;
 			if (opts.audio !== false || (opts.video.deviceId && opts.video.deviceId.exact !== "selected")) throw Error("bad constraints");
 			if (mock.reject) return Promise.reject(Object.assign(new Error("refused"), {name: mock.reject}));
-			return mock.delay ? new Promise(resolve => mock.resolve = resolve) : Promise.resolve(stream);
+			return mock.delay ? new Promise(resolve => mock.resolve = resolve) : Promise.resolve(grant());
 		}};
 		return mock;
 	})`).Invoke(frameCallbacks)
@@ -320,12 +326,13 @@ func TestVideoIsTheElementThatPlaysTheCamera(t *testing.T) {
 }
 
 func TestOpenFailuresAreTyped(t *testing.T) {
-	for name, reason := range map[string]error{
-		"NotAllowedError":      ErrPermissionDenied,
-		"SecurityError":        ErrPermissionDenied,
-		"NotFoundError":        ErrDeviceUnavailable,
-		"NotReadableError":     ErrDeviceUnavailable,
-		"OverconstrainedError": ErrDeviceUnavailable,
+	reasons := []error{ErrPermissionDenied, ErrNoCamera, ErrCameraInUse, ErrDeviceUnavailable, ErrInsecureContext, ErrUnsupported, ErrStreamLost}
+	for name, want := range map[string][]error{
+		"NotAllowedError":      {ErrPermissionDenied},
+		"SecurityError":        {ErrPermissionDenied},
+		"NotFoundError":        {ErrNoCamera, ErrDeviceUnavailable},
+		"OverconstrainedError": {ErrNoCamera, ErrDeviceUnavailable},
+		"NotReadableError":     {ErrCameraInUse, ErrDeviceUnavailable},
 		"AbortError":           nil,
 	} {
 		installMock(false).Set("reject", name)
@@ -334,10 +341,185 @@ func TestOpenFailuresAreTyped(t *testing.T) {
 		if !errors.As(err, &failure) || failure.Name != name {
 			t.Fatalf("%s: got %v", name, err)
 		}
-		for _, candidate := range []error{ErrPermissionDenied, ErrDeviceUnavailable} {
-			if errors.Is(err, candidate) != (candidate == reason) {
-				t.Errorf("%s: errors.Is(%v) = %v", name, candidate, candidate != reason)
+		for _, reason := range reasons {
+			if got := errors.Is(err, reason); got != slices.Contains(want, reason) {
+				t.Errorf("%s: errors.Is(%v) = %v", name, reason, got)
 			}
+		}
+	}
+}
+
+func TestPagesThatCannotCaptureAreTyped(t *testing.T) {
+	installMock(false)
+	t.Cleanup(func() { js.Global().Set("isSecureContext", js.Undefined()) })
+	// A page served over plain HTTP has no mediaDevices at all.
+	js.Global().Set("isSecureContext", false)
+	js.Global().Get("navigator").Set("mediaDevices", js.Undefined())
+	if _, err := Open(context.Background(), testOptions); !errors.Is(err, ErrInsecureContext) || errors.Is(err, ErrUnsupported) {
+		t.Fatalf("Open on an insecure page: %v", err)
+	}
+	if err := Request(context.Background(), testOptions); !errors.Is(err, ErrInsecureContext) {
+		t.Fatalf("Request on an insecure page: %v", err)
+	}
+	js.Global().Set("isSecureContext", true)
+	if _, err := Open(context.Background(), testOptions); !errors.Is(err, ErrUnsupported) || errors.Is(err, ErrInsecureContext) {
+		t.Fatalf("Open without mediaDevices: %v", err)
+	}
+	if err := Request(context.Background(), testOptions); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("Request without mediaDevices: %v", err)
+	}
+}
+
+func TestRequestPromptsAndLeavesNoLiveTrack(t *testing.T) {
+	mock := installMock(false)
+	if err := Request(context.Background(), Options{Facing: FacingUser}); err != nil {
+		t.Fatal(err)
+	}
+	if mock.Get("requests").Int() != 1 || mock.Get("stops").Int() != 1 || mock.Get("stream").Get("active").Bool() {
+		t.Fatalf("%d requests, %d tracks stopped", mock.Get("requests").Int(), mock.Get("stops").Int())
+	}
+	if mock.Get("elements").Int() != 0 {
+		t.Fatal("Request built page elements")
+	}
+	video := mock.Get("constraints").Get("video")
+	if video.Get("facingMode").String() != "user" || video.Get("width").Truthy() || video.Get("height").Truthy() {
+		t.Fatal("Request constraints")
+	}
+	mock.Set("reject", "NotAllowedError")
+	if err := Request(context.Background(), Options{}); !errors.Is(err, ErrPermissionDenied) {
+		t.Fatalf("refused Request: %v", err)
+	}
+}
+
+func TestPauseStopsTheTrackAndResumeOpensANewOne(t *testing.T) {
+	c, mock := openMock(t, true)
+	video := c.Video()
+	if err := c.Pause(); err != nil {
+		t.Fatal(err)
+	}
+	if mock.Get("stops").Int() != 1 || !mock.Get("video").Get("srcObject").IsNull() || c.State() != StatePaused {
+		t.Fatalf("paused: %d tracks stopped, state %v", mock.Get("stops").Int(), c.State())
+	}
+	if img, err := c.Frame(); img != nil || err != nil {
+		t.Fatalf("Frame while paused: %v, %v", img, err)
+	}
+	if got := c.Settings(); got != (Settings{}) {
+		t.Fatalf("settings while paused: %+v", got)
+	}
+	if err := c.Pause(); err != nil || mock.Get("stops").Int() != 1 {
+		t.Fatal("second Pause")
+	}
+	if err := c.Resume(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if mock.Get("requests").Int() != 2 || mock.Get("constraints").Get("video").Get("deviceId").Get("exact").String() != "selected" {
+		t.Fatal("Resume did not ask for the same camera again")
+	}
+	if c.State() != StateLive || !c.Video().Equal(video) || !mock.Get("video").Get("srcObject").Equal(mock.Get("stream")) {
+		t.Fatalf("resumed: state %v", c.State())
+	}
+	if img, err := c.Frame(); img == nil || err != nil {
+		t.Fatalf("Frame after Resume: %v, %v", img, err)
+	}
+	if err := c.Resume(context.Background()); err != nil || mock.Get("requests").Int() != 2 {
+		t.Fatal("Resume of a live camera asked again")
+	}
+	c.Close()
+	if err := c.Resume(context.Background()); !errors.Is(err, io.EOF) {
+		t.Fatalf("Resume after Close: %v", err)
+	}
+}
+
+func TestNextWaitsThroughAPause(t *testing.T) {
+	c, mock := openMock(t, true)
+	done := startNext(context.Background(), c)
+	mock.Call("present", metadata(map[string]any{"presentedFrames": 5, "captureTime": 1.0}))
+	await1(t, done)
+	c.Pause()
+	done = startNext(context.Background(), c)
+	select {
+	case r := <-done:
+		t.Fatalf("Next returned while paused: %+v, %v", r.sample, r.err)
+	case <-time.After(stallInterval + 100*time.Millisecond):
+	}
+	if err := c.Resume(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	mock.Call("present", metadata(map[string]any{"presentedFrames": 1, "captureTime": 900.0}))
+	if s := await1(t, done); s.Image == nil || s.Dropped != 0 {
+		t.Fatalf("after Resume: %+v", s)
+	}
+}
+
+func TestOpenWaitsForTheFirstPicture(t *testing.T) {
+	mock := installMock(false)
+	mock.Get("video").Set("readyState", 0)
+	js.Global().Call("setTimeout", js.FuncOf(func(js.Value, []js.Value) any {
+		mock.Get("video").Set("readyState", 2)
+		return nil
+	}), 60)
+	c, err := Open(context.Background(), testOptions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if img, err := c.Frame(); img == nil || err != nil {
+		t.Fatalf("no picture when Open returned: %v, %v", img, err)
+	}
+	if got := c.Startup(); got < 50*time.Millisecond || got > 2*time.Second {
+		t.Fatalf("startup took %v, want about 60ms", got)
+	}
+	// A camera that never delivers is given up on, with its track stopped.
+	mock = installMock(false)
+	mock.Get("video").Set("readyState", 0)
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancel()
+	if _, err := Open(ctx, testOptions); !errors.Is(err, context.DeadlineExceeded) || mock.Get("stops").Int() != 1 {
+		t.Fatalf("Open with no picture: %v, %d tracks stopped", err, mock.Get("stops").Int())
+	}
+}
+
+func TestALostStreamIsNotAnOrdinaryEnd(t *testing.T) {
+	c, mock := openMock(t, false)
+	mock.Get("stream").Set("active", false)
+	if _, err := c.Frame(); !errors.Is(err, ErrStreamLost) || !errors.Is(err, io.EOF) {
+		t.Fatalf("Frame on a lost stream: %v", err)
+	}
+	c.Close()
+	if _, err := c.Frame(); !errors.Is(err, io.EOF) || errors.Is(err, ErrStreamLost) {
+		t.Fatalf("Frame after Close: %v", err)
+	}
+}
+
+func TestPauseOrCloseDuringResumeStopsTheLateStream(t *testing.T) {
+	for _, interrupt := range []string{"Pause", "Close"} {
+		c, mock := openMock(t, false)
+		c.Pause()
+		mock.Set("delay", true)
+		result := make(chan error, 1)
+		go func() { result <- c.Resume(context.Background()) }()
+		time.Sleep(5 * time.Millisecond)
+		if c.State() != StateStarting {
+			t.Fatalf("%s: state %v while the browser is asked", interrupt, c.State())
+		}
+		want := StatePaused
+		if interrupt == "Close" {
+			c.Close()
+			want = StateEnded
+		} else {
+			c.Pause()
+		}
+		mock.Call("grant")
+		select {
+		case err := <-result:
+			if err == nil {
+				t.Fatalf("%s: Resume reported success", interrupt)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("%s: Resume still waiting", interrupt)
+		}
+		if mock.Get("stops").Int() != 2 || mock.Get("stream").Get("active").Bool() || c.State() != want {
+			t.Fatalf("%s: %d tracks stopped, state %v", interrupt, mock.Get("stops").Int(), c.State())
 		}
 	}
 }
