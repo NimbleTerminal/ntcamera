@@ -125,6 +125,35 @@ tasks:
     cmds:
       - go run -mod=readonly ./examples/camerapage/serve -dir bin/page -reports bin/page-reports.jsonl {{if .CERT}}-cert {{.CERT}} -key {{.KEY}}{{end}} {{.CLI_ARGS}}
 
+  # The guide: a Hugo site in docs/hugo, published at /docs/ of the Pages site.
+  # Its theme, hugo-book, is a git submodule (git submodule update --init).
+
+  docs:hugo:serve:
+    desc: Serve the guide while editing it (needs hugo, extended, and the theme submodule)
+    dir: docs/hugo
+    cmds: [hugo serve]
+
+  docs:hugo:build:
+    desc: Build the guide into docs/hugo/public (pass hugo flags after --)
+    dir: docs/hugo
+    cmds: ['hugo --minify {{.CLI_ARGS}}']
+
+  docs:clean:
+    desc: Remove what the docs tasks generate
+    cmds: [rm -rf docs/hugo/public docs/hugo/resources bin/site]
+
+  site:
+    desc: Build the Pages site in bin/site with Camera Lab at /, the camera page at /page/ and the guide at /docs/ (needs hugo, extended)
+    cmds:
+      - rm -rf bin/site bin/web
+      - task: demo-web
+      - task: page-web
+      - mkdir -p bin/site
+      - cp -R bin/web/. bin/site/
+      - cp -R bin/page bin/site/page
+      - task: docs:hugo:build
+        vars: {CLI_ARGS: --destination ../../bin/site/docs}
+
   package-linux:
     desc: Bundle the Linux picker, worker, confinement stage, and license notices in bin/
     cmds:
