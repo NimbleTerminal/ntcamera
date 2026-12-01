@@ -4,7 +4,7 @@
 
 `nimbleterminal.dev/ntcamera` brings live camera frames into Go applications. The shipping targets are browser, native Linux, and native macOS. Native capture runs in a confined worker and sends RGBA frames to the host. In a browser, the Go/WASM app requests access to the user’s camera and samples the video locally.
 
-For the initial release, see the [v0.1.0 changelog](CHANGELOG.md#v010-2026-11-18).
+For the initial release, see the [v0.1.0 changelog](CHANGELOG.md#v010-2026-12-01).
 
 ## Use
 
