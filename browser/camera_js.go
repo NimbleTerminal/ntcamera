@@ -45,9 +45,11 @@ func (f Facing) String() string {
 	return "any"
 }
 
-// Options requests a video device and bounds both dimensions of returned frames.
+// Options requests a video device and bounds the size of returned frames.
 // Width and Height are required. They are also the capture size asked of the
-// camera. Facing, Width, Height and FrameRate are preferences: the browser
+// camera. A phone held upright delivers a portrait picture whatever was asked,
+// so the bounds follow the picture: the longer of Width and Height bounds its
+// longer side and the shorter its shorter side. Facing, Width, Height and FrameRate are preferences: the browser
 // picks the nearest camera and mode, and Settings reports what it gave.
 type Options struct {
 	// DeviceID selects exactly one camera. Empty leaves the choice to
@@ -857,7 +859,12 @@ func (c *Camera) read() (*image.RGBA, error) {
 	}
 	crop := cropRect(vw, vh, c.aspect)
 	cw, ch := crop.Dx(), crop.Dy()
-	w, h := min(c.width, cw), min(c.height, ch)
+	// The longer bound applies to the picture's longer side.
+	boundW, boundH := max(c.width, c.height), min(c.width, c.height)
+	if ch > cw {
+		boundW, boundH = boundH, boundW
+	}
+	w, h := min(boundW, cw), min(boundH, ch)
 	if int64(w)*int64(ch) > int64(h)*int64(cw) {
 		w = max(1, int(int64(cw)*int64(h)/int64(ch)))
 	} else {

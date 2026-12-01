@@ -671,6 +671,35 @@ func TestPixelsAreCroppedAndMirroredAsTheFrameSays(t *testing.T) {
 	}
 }
 
+// An upright phone delivers a portrait picture to a caller that asked in
+// landscape terms. The longer bound applies to the picture's longer side.
+func TestTheOutputBoundsFollowThePicturesOrientation(t *testing.T) {
+	for _, tc := range []struct {
+		pictureW, pictureH, boundW, boundH, wantW, wantH int
+	}{
+		{4, 8, 8, 4, 4, 8},  // portrait picture, landscape bounds
+		{8, 4, 4, 8, 8, 4},  // landscape picture, portrait bounds
+		{8, 4, 8, 4, 8, 4},  // both landscape
+		{8, 16, 8, 4, 4, 8}, // the bounds still cap a larger picture
+		{16, 8, 4, 8, 8, 4},
+		{8, 8, 8, 4, 4, 4}, // a square picture fits the shorter bound
+		{8, 4, 4, 3, 4, 2},
+	} {
+		mock := installMock(false)
+		mock.Get("video").Set("videoWidth", tc.pictureW)
+		mock.Get("video").Set("videoHeight", tc.pictureH)
+		c, err := Open(context.Background(), Options{Width: tc.boundW, Height: tc.boundH})
+		if err != nil {
+			t.Fatal(err)
+		}
+		img, err := c.Frame()
+		if err != nil || img == nil || img.Rect != image.Rect(0, 0, tc.wantW, tc.wantH) {
+			t.Errorf("%dx%d picture within %dx%d: %v, %v, want %dx%d", tc.pictureW, tc.pictureH, tc.boundW, tc.boundH, img, err, tc.wantW, tc.wantH)
+		}
+		c.Close()
+	}
+}
+
 func TestAFrontCameraIsMirroredUnlessToldOtherwise(t *testing.T) {
 	for _, tc := range []struct {
 		reported any
