@@ -49,12 +49,18 @@ private final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
             session.commitConfiguration()
             return 5
         }
+#if os(iOS)
+        output.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
+        output.automaticallyConfiguresOutputBufferDimensions = false
+        output.deliversPreviewSizedOutputBuffers = false
+#else
         // macOS negotiates the video output separately from the device's active format.
         output.videoSettings = [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
             kCVPixelBufferWidthKey as String: width,
             kCVPixelBufferHeightKey as String: height
         ]
+#endif
         output.alwaysDiscardsLateVideoFrames = true
         do {
             try camera.lockForConfiguration()
@@ -186,11 +192,15 @@ public func discover(_ selector: UnsafePointer<CChar>?) -> UnsafeMutablePointer<
             }
         } else {
             var types: [AVCaptureDevice.DeviceType] = [.builtInWideAngleCamera]
+#if os(iOS)
+            types += [.builtInUltraWideCamera, .builtInTelephotoCamera, .builtInTrueDepthCamera]
+#else
             if #available(macOS 14.0, *) {
                 types += [.external, .continuityCamera]
             } else {
                 types.append(.externalUnknown)
             }
+#endif
             let cameras = AVCaptureDevice.DiscoverySession(deviceTypes: types, mediaType: .video, position: .unspecified).devices
             reply = ["Devices": cameras.map { ["ID": $0.uniqueID, "Name": $0.localizedName] }]
         }

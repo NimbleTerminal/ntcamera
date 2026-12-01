@@ -1,4 +1,4 @@
-//go:build (!linux || android || (!amd64 && !arm64)) && (!darwin || ios || !ntcamera_macos)
+//go:build (!linux || android || (!amd64 && !arm64)) && (!darwin || ios || !ntcamera_macos) && !(ios && cgo && ntcamera_avfoundation)
 
 package ntcamera
 

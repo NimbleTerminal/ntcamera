@@ -62,7 +62,7 @@ func TestMacWorkerDiscovery(t *testing.T) {
 	cfg := WorkerConfig{WorkerPath: path}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	reply, err := probeAVFoundation(ctx, cfg, "--list-devices", "avfoundation")
+	reply, err := probeAVFoundation(ctx, cfg, "")
 	if err != nil {
 		t.Fatal(err)
 	}

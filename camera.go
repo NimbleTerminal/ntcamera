@@ -1,4 +1,4 @@
-// Package ntcamera streams frames from a camera through a confined media helper.
+// Package ntcamera streams RGBA frames from native cameras.
 package ntcamera
 
 import (
@@ -15,7 +15,7 @@ import (
 )
 
 // Mode identifies one native camera and an exact single-plane capture format.
-// Linux accepts a bare V4L2 name and YUYV or UYVY. macOS accepts "default"
+// Linux accepts a bare V4L2 name and YUYV or UYVY. macOS and iOS accept "default"
 // or an AVFoundation unique ID with BGRA output.
 type Mode struct {
 	Device        string
@@ -24,13 +24,13 @@ type Mode struct {
 }
 
 // WorkerConfig locates the worker and ntconfine-stage. Empty paths resolve
-// beside the host executable, following the ntmediabox deployment convention.
+// beside the host executable. The in-process iOS backend ignores these paths.
 type WorkerConfig struct {
 	WorkerPath string
 	StagePath  string
 }
 
-// ErrUnsupported indicates that this build has no confined native camera backend.
+// ErrUnsupported indicates that the requested native capture operation is unavailable.
 var ErrUnsupported = errors.New("ntcamera: confined capture unsupported on this platform")
 
 func validDevice(device string) bool {
@@ -92,10 +92,10 @@ func parseMode(req ntmediabox.OpenRequest, device string) (Mode, error) {
 	return mode, nil
 }
 
-// Start launches a confined worker, requests the given mode with autoplay and
+// Start opens the native backend, requests the given mode with autoplay and
 // subscribes to frames at capture size. Device negotiation failures arrive in
 // onStatus. Callbacks run on the client reader goroutine and must not block.
-// Close the returned client to terminate and reap the helper.
+// Close the returned client to release capture resources.
 func Start(cfg WorkerConfig, mode Mode, onStatus func(ntmediabox.Status), onFrame func(ntmediabox.Frame)) (*ntmediabox.Client, error) {
 	return startClient(cfg, mode, image.Pt(mode.Width, mode.Height), onStatus, onFrame)
 }
