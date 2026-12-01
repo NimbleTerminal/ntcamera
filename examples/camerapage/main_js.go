@@ -5,9 +5,6 @@
 // camera. It shows what the browser delivered and what each way of taking a
 // frame costs, and keeps a log that can be sent back to the machine serving
 // the page.
-//
-// The page stands in for a caller of the package. Request, Pause and Resume
-// are built here from Open and Close.
 package main
 
 import (
@@ -46,10 +43,10 @@ func main() {
 	p := new(page)
 	for id, action := range map[string]func(){
 		"request": p.request,
-		"start":   func() { p.start("Start") },
-		"pause":   func() { p.end("Pause") },
-		"resume":  func() { p.start("Resume") },
-		"close":   func() { p.end("Close") },
+		"start":   p.start,
+		"pause":   p.pause,
+		"resume":  p.resume,
+		"close":   p.close,
 	} {
 		element(id).Call("addEventListener", "click", js.FuncOf(func(js.Value, []js.Value) any {
 			// Open waits on promises, which settle only after this
@@ -84,33 +81,29 @@ func (p *page) options() browser.Options {
 	return opts
 }
 
-func (p *page) open(verb string) *browser.Camera {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	opts := p.options()
-	start := now()
-	cam, err := browser.Open(ctx, opts)
-	if err != nil {
-		logf("%s: failed after %.0f ms: %v%s", verb, now()-start, err, reason(err))
-		return nil
-	}
-	logf("%s: stream open after %.0f ms (asked for facing %v, %dx%d at %g fps)", verb, now()-start, opts.Facing, opts.Width, opts.Height, opts.FrameRate)
-	return cam
-}
-
 func reason(err error) string {
-	switch {
-	case errors.Is(err, browser.ErrPermissionDenied):
-		return " [permission denied]"
-	case errors.Is(err, browser.ErrDeviceUnavailable):
-		return " [camera unavailable]"
-	case errors.Is(err, context.DeadlineExceeded):
-		return " [no answer in two minutes]"
+	for text, target := range map[string]error{
+		"permission denied":        browser.ErrPermissionDenied,
+		"no such camera":           browser.ErrNoCamera,
+		"camera in use":            browser.ErrCameraInUse,
+		"not a secure page":        browser.ErrInsecureContext,
+		"browser cannot capture":   browser.ErrUnsupported,
+		"stream lost":              browser.ErrStreamLost,
+		"no answer in two minutes": context.DeadlineExceeded,
+	} {
+		if errors.Is(err, target) {
+			return " [" + text + "]"
+		}
 	}
 	return ""
 }
 
-// request asks for permission and leaves no live track behind.
+// wait bounds how long the page waits on the browser and the user.
+func wait() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), 2*time.Minute)
+}
+
+// request asks for permission and leaves the camera off.
 func (p *page) request() {
 	if p.busy || p.cam != nil {
 		logf("Request: ignored, the camera is open or opening")
@@ -119,43 +112,90 @@ func (p *page) request() {
 	p.busy = true
 	defer func() { p.busy = false }()
 	global.Call("pagePermission", "before Request")
-	if cam := p.open("Request"); cam != nil {
-		cam.Close()
-		logf("Request: granted, track stopped. The camera indicator should be off")
-		global.Call("pagePermission", "after Request")
+	ctx, cancel := wait()
+	defer cancel()
+	start := now()
+	if err := browser.Request(ctx, p.options()); err != nil {
+		logf("Request: failed after %.0f ms: %v%s", now()-start, err, reason(err))
+		return
 	}
+	logf("Request: granted after %.0f ms. The camera indicator should be off", now()-start)
+	global.Call("pagePermission", "after Request")
 }
 
-func (p *page) start(verb string) {
+func (p *page) start() {
 	if p.busy || p.cam != nil {
-		logf("%s: ignored, the camera is open or opening", verb)
+		logf("Start: ignored, the camera is open or opening. Use Resume after Pause")
 		return
 	}
 	p.busy = true
 	defer func() { p.busy = false }()
+	ctx, cancel := wait()
+	defer cancel()
+	opts := p.options()
 	pressed := now()
-	cam := p.open(verb)
-	if cam == nil {
+	cam, err := browser.Open(ctx, opts)
+	if err != nil {
+		logf("Start: failed after %.0f ms: %v%s", now()-pressed, err, reason(err))
 		return
 	}
+	logf("Start: first picture ready after %d ms (asked for facing %v, %dx%d at %g fps)", cam.Startup().Milliseconds(), opts.Facing, opts.Width, opts.Height, opts.FrameRate)
 	p.cam = cam
-	attach := element("attach").Get("checked").Bool()
-	global.Call("pageWatch", cam.Video(), attach, p.options().Facing == browser.FacingUser)
-	p.run(pressed, verb)
+	p.watchPage()
+	p.run(pressed, "Start")
 }
 
-// end closes the camera. Stopping its track is the only way a page can turn
-// the camera off, so Pause and Close are the same act.
-func (p *page) end(verb string) {
+func (p *page) watchPage() {
+	attach := element("attach").Get("checked").Bool()
+	global.Call("pageWatch", p.cam.Video(), attach, p.options().Facing == browser.FacingUser)
+}
+
+// pause turns the camera off and keeps it for Resume.
+func (p *page) pause() {
 	if p.busy || p.cam == nil {
-		logf("%s: ignored, no camera is open", verb)
+		logf("Pause: ignored, no camera is open")
+		return
+	}
+	if err := p.cam.Pause(); err != nil {
+		logf("Pause: %v", err)
+		return
+	}
+	logf("Pause: track stopped. The camera indicator should be off")
+}
+
+func (p *page) resume() {
+	if p.busy || p.cam == nil {
+		logf("Resume: ignored, no camera is open. Use Start")
+		return
+	}
+	if p.cam.State() != browser.StatePaused {
+		logf("Resume: ignored, the camera is not paused")
+		return
+	}
+	p.busy = true
+	defer func() { p.busy = false }()
+	ctx, cancel := wait()
+	defer cancel()
+	pressed := now()
+	if err := p.cam.Resume(ctx); err != nil {
+		logf("Resume: failed after %.0f ms: %v%s", now()-pressed, err, reason(err))
+		return
+	}
+	logf("Resume: first picture ready after %d ms", p.cam.Startup().Milliseconds())
+	// The new stream has a new track for the page to listen to.
+	p.watchPage()
+}
+
+func (p *page) close() {
+	if p.busy || p.cam == nil {
+		logf("Close: ignored, no camera is open")
 		return
 	}
 	p.stop()
 	global.Call("pageUnwatch")
 	p.cam.Close()
 	p.cam = nil
-	logf("%s: track stopped. The camera indicator should be off", verb)
+	logf("Close: camera released. The camera indicator should be off")
 	global.Call("pageStatus", "camera off")
 }
 
@@ -312,7 +352,7 @@ func (m *meter) take(w *window, seconds float64) string {
 // watch reports the camera's state and settings when they change, the meter
 // every second on the status line, and every five seconds in the log.
 func watch(ctx context.Context, cam *browser.Camera, m *meter) {
-	states := [...]string{"live", "muted", "ended"}
+	states := [...]string{"live", "muted", "ended", "paused", "starting"}
 	tick := time.NewTicker(250 * time.Millisecond)
 	defer tick.Stop()
 	state := browser.State(-1)
