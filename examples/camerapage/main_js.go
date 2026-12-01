@@ -212,8 +212,8 @@ func (p *page) run(pressed float64, verb string) {
 		go takeNext(ctx, p.cam, m)
 	case "frame":
 		go takeFrame(ctx, p.cam, m)
-	case "gpu-video", "gpu-videoframe":
-		takeGPU(ctx, m, p.cam, path == "gpu-videoframe")
+	case "gpu-whole", "gpu-origin0", "gpu-even", "gpu-video", "gpu-videoframe":
+		takeGPU(ctx, m, p.cam, path)
 	}
 }
 
@@ -262,9 +262,12 @@ func takeFrame(ctx context.Context, cam *browser.Camera, m *meter) {
 
 // takeGPU is a renderer's loop without the drawing. On each animation frame
 // it asks Latest for the newest camera frame and, when that is a new one, has
-// the page upload the source's crop rectangle to a WebGPU texture. No pixels
-// pass through Go.
-func takeGPU(ctx context.Context, m *meter, cam *browser.Camera, videoFrame bool) {
+// the page upload the source to a WebGPU texture. No pixels pass through Go.
+//
+// The path chooses what is copied: the whole picture, naming no origin or the
+// origin 0,0; the crop rectangle with its sides rounded down to even; or the
+// crop rectangle as Latest gave it, from the video element or a VideoFrame.
+func takeGPU(ctx context.Context, m *meter, cam *browser.Camera, path string) {
 	run := global.Call("pageGPUStart")
 	var seq uint64
 	failed := ""
@@ -280,7 +283,16 @@ func takeGPU(ctx context.Context, m *meter, cam *browser.Camera, videoFrame bool
 		if err != nil || s.Seq == 0 || s.Seq == seq {
 			return nil
 		}
-		cost := global.Call("pageGPUUpload", run, s.Source, s.Crop.Min.X, s.Crop.Min.Y, s.Crop.Dx(), s.Crop.Dy(), videoFrame).Float()
+		x, y, w, h, origin := s.Crop.Min.X, s.Crop.Min.Y, s.Crop.Dx(), s.Crop.Dy(), true
+		switch path {
+		case "gpu-whole":
+			x, y, w, h, origin = 0, 0, s.Width, s.Height, false
+		case "gpu-origin0":
+			x, y, w, h = 0, 0, s.Width, s.Height
+		case "gpu-even":
+			w, h = w&^1, h&^1
+		}
+		cost := global.Call("pageGPUUpload", run, s.Source, x, y, w, h, path == "gpu-videoframe", origin).Float()
 		got := global.Call("pageGPUTake", run)
 		if text := got.Get("error").String(); text != "" && text != failed {
 			failed = text
@@ -300,7 +312,7 @@ func takeGPU(ctx context.Context, m *meter, cam *browser.Camera, videoFrame bool
 		if done := got.Get("doneCount").Int(); done > 0 {
 			m.done = fmt.Sprintf(", GPU finished after %.1f ms", got.Get("doneSum").Float()/float64(done))
 		}
-		m.detail = fmt.Sprintf("texture %dx%d of %dx%d%s%s", s.Crop.Dx(), s.Crop.Dy(), s.Width, s.Height, skipped, m.done)
+		m.detail = fmt.Sprintf("texture %dx%d at %d,%d of %dx%d%s%s", w, h, x, y, s.Width, s.Height, skipped, m.done)
 		m.add(now(), 1, cost, 0, "upload call")
 		return nil
 	})

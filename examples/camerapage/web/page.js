@@ -118,16 +118,18 @@ function draw() {
 // gave. The texture is never drawn. pageGPUStart returns the run that the
 // other calls take, so a loop that is ending cannot stop its successor.
 globalThis.pageGPUStart = () => {
-  const run = {device: null, texture: null, waiting: false, stopped: false, doneSum: 0, doneCount: 0, error: ""};
+  const run = {device: null, texture: null, waiting: false, stopped: false, uploads: 0, doneSum: 0, doneCount: 0, error: ""};
   (async () => {
     try {
       if (!navigator.gpu) throw new Error("this browser has no WebGPU");
+      pageLog("GPU: asking for a device");
       const adapter = await navigator.gpu.requestAdapter();
       if (!adapter) throw new Error("no WebGPU adapter");
       const device = await adapter.requestDevice();
       device.addEventListener("uncapturederror", e => { run.error = e.error.message; });
       if (run.stopped) device.destroy();
       else run.device = device;
+      pageLog("GPU: device ready");
     } catch (e) {
       run.error = String(e.message || e);
     }
@@ -137,9 +139,15 @@ globalThis.pageGPUStart = () => {
 
 // pageGPUUpload copies the w by h rectangle at (x, y) of source into a texture
 // of that size and returns what the call cost in milliseconds, or -1 when the
-// device is not ready or the upload failed.
-globalThis.pageGPUUpload = (run, source, x, y, w, h, useVideoFrame) => {
+// device is not ready or the upload failed. Without withOrigin the copy names
+// no origin, which only suits the whole picture.
+//
+// A browser can kill the page inside this call. The first upload of a run is
+// logged before and after, so the stored log shows how far it got.
+globalThis.pageGPUUpload = (run, source, x, y, w, h, useVideoFrame, withOrigin) => {
   if (!run.device || run.error) return -1;
+  const first = run.uploads++ === 0;
+  if (first) pageLog(`GPU: first upload, ${w}x${h} ${withOrigin ? `from origin ${x},${y}` : "with no origin"}${useVideoFrame ? ", VideoFrame" : ""}`);
   try {
     if (!run.texture || run.texture.width !== w || run.texture.height !== h) {
       run.texture?.destroy();
@@ -151,12 +159,16 @@ globalThis.pageGPUUpload = (run, source, x, y, w, h, useVideoFrame) => {
     }
     const start = performance.now();
     const frame = useVideoFrame ? new VideoFrame(source) : null;
-    run.device.queue.copyExternalImageToTexture({source: frame ?? source, origin: [x, y]}, {texture: run.texture}, [w, h]);
+    const from = {source: frame ?? source};
+    if (withOrigin) from.origin = [x, y];
+    run.device.queue.copyExternalImageToTexture(from, {texture: run.texture}, [w, h]);
     frame?.close();
     const cost = performance.now() - start;
+    if (first) pageLog("GPU: first upload call returned");
     if (!run.waiting) {
       run.waiting = true;
       run.device.queue.onSubmittedWorkDone().then(() => {
+        if (first) pageLog("GPU: first upload finished");
         run.doneSum += performance.now() - start;
         run.doneCount++;
         run.waiting = false;
@@ -264,12 +276,15 @@ async function play(script, progress) {
   }
 }
 
-// Seven seconds on each path, so each logs its cost once: every path with the
-// tall crop, then a copy and an upload of the whole picture, then a copy at
-// the smaller size.
-const everyPath = "aspect:0.4615,size:1280x720,path:next,start,7,path:frame,7,path:gpu-video,7,path:gpu-videoframe,7,close,1," +
-  "aspect:0,path:frame,start,7,path:gpu-video,7,close,1," +
-  "aspect:0.4615,size:640x360,path:frame,start,7,close,1,size:1280x720,path:next,send";
+// Six seconds on each path, so each logs its cost once. The copying paths
+// come first: the tall crop, the whole picture, and the smaller size. The GPU
+// uploads come last and go from the plainest to the most particular, because
+// a browser that dislikes one kills the page and ends the run there.
+const everyPath = "aspect:0.4615,size:1280x720,path:next,start,6,path:frame,6,close,1," +
+  "aspect:0,path:frame,start,6,close,1," +
+  "aspect:0.4615,size:640x360,path:frame,start,6,close,1," +
+  "size:1280x720,path:gpu-whole,start,6,path:gpu-origin0,6,path:gpu-even,6,path:gpu-video,6,path:gpu-videoframe,6,close,1," +
+  "path:next,send";
 byId("measure").addEventListener("click", async () => {
   const button = byId("measure");
   if (button.disabled) return;

@@ -36,8 +36,11 @@
   <label>Take frames by <select id="path">
     <option value="next">Next: every frame, copied to Go</option>
     <option value="frame">Frame: polled, copied to Go</option>
-    <option value="gpu-video">Latest: video element to a GPU texture</option>
-    <option value="gpu-videoframe">Latest: VideoFrame to a GPU texture</option>
+    <option value="gpu-whole">Latest: whole video picture to a GPU texture</option>
+    <option value="gpu-origin0">Latest: whole picture, copy origin given as 0,0</option>
+    <option value="gpu-even">Latest: crop with even sides to a GPU texture</option>
+    <option value="gpu-video">Latest: crop of the video element to a GPU texture</option>
+    <option value="gpu-videoframe">Latest: crop of a VideoFrame to a GPU texture</option>
     <option value="off">nothing (preview only)</option>
   </select></label>
 </div>
