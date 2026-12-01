@@ -1,0 +1,33 @@
+---
+title: "Limits"
+weight: 110
+---
+
+# Limits
+
+What ntcamera does not do, and what has not been checked. Read this before depending on it.
+
+## Not supported
+
+- **Windows native capture.** There is no backend. Use the browser.
+- **Audio.** Capture is video only, everywhere.
+- **Linux formats other than YUYV and UYVY.** A camera that offers only MJPEG, or multi-planar capture, is not usable natively.
+- **Interlaced video.** Linux capture is progressive only.
+- **Capture times on native frames.** A native frame carries a sequence number and a generation, not when it was captured. The browser's `Next` does report a time.
+- **More than 30 frames a second natively.** The worker delivers at most 30 a second and skips the rest.
+- **Frames larger than 4096 pixels a side** natively.
+- **A process-wide stop.** Each session and each browser camera is closed by itself. There is no single call that stops every camera in a program.
+- **Installing with `go install`.** The picker and Camera Lab are separate modules built from a checkout. On Linux, use the release archive.
+
+## Not checked
+
+- **Linux capture on real hardware under ntconfine v0.3.0.** The sandbox's refusals and the worker's startup were checked in a container, which has no camera.
+- **macOS from a distribution-signed build.** Capture and consent were checked with the development build only. See [macOS](../macos/#what-is-pending).
+- **A stalled camera.** A camera that stops delivering frames without reporting an error still reads as on.
+- **Android browsers**, and a phone's camera indicator after `Pause`. See [Phones](../phones/#not-yet-checked).
+
+## Known behavior worth knowing
+
+- **A browser's frame callbacks slow or stop on a hidden page.** `Next` falls back to polling and counts what was missed.
+- **Safari and Firefox report times in whole milliseconds.**
+- **On Linux the worker can issue any device control on the camera it was given**, not only the ones capture needs. Choosing a camera means trusting its driver.

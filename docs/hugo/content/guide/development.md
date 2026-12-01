@@ -1,0 +1,61 @@
+---
+title: "Development"
+weight: 120
+---
+
+# Development
+
+Working on ntcamera itself. You need Go 1.26 or later and [Task](https://taskfile.dev). The browser tests also need Node.
+
+```sh
+git clone --recurse-submodules https://github.com/NimbleTerminal/ntcamera
+cd ntcamera
+task ci
+```
+
+The submodule is the guide's theme. Without it everything but the guide builds.
+
+## Layout
+
+| Path | What it is |
+| --- | --- |
+| `*.go` at the root | The native package: sessions, discovery, the worker's protocol side |
+| `browser/` | The browser package. Standard library only. |
+| `internal/v4l2/` | Linux capture |
+| `internal/avfoundation/` | macOS capture, in Swift |
+| `cmd/ntcamera-worker/` | The confined worker |
+| `cmd/ntcamera/` | The terminal picker, a module of its own |
+| `examples/cameralab/` | Camera Lab, a module of its own |
+| `examples/camerapage/` | The camera page and its development server |
+| `docs/hugo/` | This guide |
+
+## Checks
+
+| Command | What it runs |
+| --- | --- |
+| `task ci` | Formatting, vet, every test, and builds for Linux, macOS, Windows and the browser |
+| `task test` | The native tests with the race detector |
+| `task test-wasm` | The browser tests, under Node with a mock browser |
+| `task test-linux-camera MODE=video0.YUYV.640x480` | Two frames from a real Linux camera through the confined worker |
+| `task test-macos-worker` | The signed macOS worker under the sandbox, with capture paused |
+| `task test-macos-camera` | Two frames from a Mac's camera. Turns the camera on. |
+
+The default tests need no camera. They use an in-memory connection for the native side and a mock media stream for the browser. The two camera checks are opt-in because they turn a camera on.
+
+The Linux-only code is cross-compiled and vetted on other systems, but its tests run only on Linux.
+
+## The guide
+
+The guide is a [Hugo](https://gohugo.io) site. It needs the extended build of Hugo.
+
+```sh
+task docs:hugo:serve   # edit with live reload
+task docs:hugo:build   # build into docs/hugo/public
+task site              # Camera Lab, the camera page and the guide, as published
+```
+
+`task site` builds into `bin/site`: Camera Lab at the root, the camera page at `/page/`, and the guide at `/docs/`. A workflow publishes that to GitHub Pages on each push to `main`.
+
+## Releases
+
+Versions are tags on `main`, and [`CHANGELOG.md`](https://github.com/NimbleTerminal/ntcamera/blob/main/CHANGELOG.md) describes each. `task package-linux` builds the Linux archive for a release.
