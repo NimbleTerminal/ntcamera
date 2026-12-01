@@ -219,10 +219,13 @@ async function send() {
   }
 }
 
-async function post() {
+// post sends the log. A quiet post is progress from a measuring run and says
+// nothing on the page.
+async function post(quiet) {
   const report = {when: new Date().toISOString(), userAgent: navigator.userAgent, homeScreenApp: standalone(), lines};
   try {
     const response = await fetch("report", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(report)});
+    if (quiet) return;
     if (response.ok) {
       note(`Report sent at ${new Date().toLocaleTimeString()}.`);
     } else {
@@ -230,6 +233,7 @@ async function post() {
       pageLog(`report refused by the server (${response.status})`);
     }
   } catch (e) {
+    if (quiet) return;
     note("The report could not be sent. Use Copy log.");
     pageLog(`report could not be sent (${e.name}: ${e.message})`);
   }
@@ -241,12 +245,15 @@ byId("reload").addEventListener("click", () => location.reload());
 
 // play runs a script such as path:frame,start,3,pause,send. It sets that
 // control, presses those buttons in turn, and waits the given seconds.
-async function play(script) {
+async function play(script, progress) {
   for (const step of script.split(",")) {
     const [id, value] = step.split(":");
     const control = byId(id);
     if (/^\d+(\.\d+)?$/.test(step)) {
       await new Promise(done => setTimeout(done, Number(step) * 1000));
+      // If the browser kills the page mid-run, the server still has the
+      // log up to the last step.
+      if (progress) post(true);
     } else if (value === undefined) {
       control?.click();
     } else if (control) {
@@ -269,7 +276,7 @@ byId("measure").addEventListener("click", async () => {
   button.disabled = true;
   pageLog("measuring every path");
   try {
-    await play(everyPath);
+    await play(everyPath, true);
     pageLog("measuring done");
   } catch (e) {
     pageLog(`measuring stopped (${e.name}: ${e.message})`);
@@ -286,5 +293,18 @@ globalThis.pageReady = async () => {
   if (script) await play(script);
 };
 
+// A measuring run that the browser cut short, by reloading or killing the
+// page, never reached its own send. Its log is still stored, so send it now.
+function unfinishedRun() {
+  const last = text => lines.findLastIndex(line => line.includes(text));
+  const began = last("measuring every path");
+  return began >= 0 && Math.max(last("measuring done"), last("measuring stopped"), last("did not finish")) < began;
+}
+
+const cutShort = unfinishedRun();
 render();
 describe();
+if (cutShort) {
+  pageLog("the last measuring run did not finish: the page was reloaded or closed during it. Sending its log");
+  send();
+}
