@@ -170,7 +170,10 @@ tasks:
       GOOS: js
       GOARCH: wasm
     cmds:
-      - go test -mod=readonly -exec="$(go env GOROOT)/lib/wasm/go_js_wasm_exec" ./browser
+      # Go's runner copies the whole environment into the WASM program, which
+      # has room for about 8 KB of it. A CI job's environment can be larger,
+      # so the tests run with PATH alone.
+      - go test -mod=readonly -exec="env -i 'PATH=$PATH' $(go env GOROOT)/lib/wasm/go_js_wasm_exec" ./browser
 
   ci:
     desc: Check formatting, vet, native and browser tests, and portable builds
