@@ -164,6 +164,14 @@ tasks:
     cmds:
       - go test -mod=readonly -race ./...
 
+  fuzz:
+    desc: Fuzz native camera mode selection (FUZZTIME per target)
+    vars:
+      FUZZTIME: '{{.FUZZTIME | default "10s"}}'
+    cmds:
+      - for: [FuzzChooseMode, FuzzChooseAVFoundationMode]
+        cmd: go test -mod=readonly -run '^$' -fuzz '^{{.ITEM}}$' -fuzztime '{{.FUZZTIME}}' .
+
   test-wasm:
     desc: Run browser tests with Go's Node WASM runner
     env:
