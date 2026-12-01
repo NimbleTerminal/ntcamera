@@ -1,0 +1,40 @@
+name: CI
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  check:
+    name: Check (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.4'
+          cache-dependency-path: |
+            go.sum
+            cmd/ntcamera/go.sum
+            examples/cameralab/go.sum
+      # The browser tests run under Node with Go's WASM runner.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - uses: go-task/setup-task@v2
+        with:
+          version: '3.x'
+      - run: task ci
+      - if: runner.os == 'Linux'
+        run: task package-linux
