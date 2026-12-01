@@ -223,9 +223,15 @@ async function post() {
   const report = {when: new Date().toISOString(), userAgent: navigator.userAgent, homeScreenApp: standalone(), lines};
   try {
     const response = await fetch("report", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(report)});
-    note(response.ok ? "Report sent." : `The server refused the report (${response.status}). Use Copy log.`);
-  } catch {
+    if (response.ok) {
+      note(`Report sent at ${new Date().toLocaleTimeString()}.`);
+    } else {
+      note(`The server refused the report (${response.status}). Use Copy log.`);
+      pageLog(`report refused by the server (${response.status})`);
+    }
+  } catch (e) {
     note("The report could not be sent. Use Copy log.");
+    pageLog(`report could not be sent (${e.name}: ${e.message})`);
   }
 }
 byId("send").addEventListener("click", send);
@@ -251,10 +257,12 @@ async function play(script) {
   }
 }
 
-// Every path for seven seconds at the larger size, then the two copying paths
-// at the smaller one. Each path logs its cost once in that time.
-const everyPath = "size:1280x720,path:next,start,7,path:frame,7,path:gpu-video,7,path:gpu-videoframe,7,close,1," +
-  "size:640x360,path:next,start,7,path:frame,7,close,1,size:1280x720,path:next,send";
+// Seven seconds on each path, so each logs its cost once: every path with the
+// tall crop, then a copy and an upload of the whole picture, then a copy at
+// the smaller size.
+const everyPath = "aspect:0.4615,size:1280x720,path:next,start,7,path:frame,7,path:gpu-video,7,path:gpu-videoframe,7,close,1," +
+  "aspect:0,path:frame,start,7,path:gpu-video,7,close,1," +
+  "aspect:0.4615,size:640x360,path:frame,start,7,close,1,size:1280x720,path:next,send";
 byId("measure").addEventListener("click", async () => {
   const button = byId("measure");
   if (button.disabled) return;
@@ -263,6 +271,8 @@ byId("measure").addEventListener("click", async () => {
   try {
     await play(everyPath);
     pageLog("measuring done");
+  } catch (e) {
+    pageLog(`measuring stopped (${e.name}: ${e.message})`);
   } finally {
     button.disabled = false;
   }
