@@ -29,3 +29,4 @@ First release. ntcamera's own source is MIT-licensed.
 - Add Camera Lab for native terminals and Booba in the browser. Try the GPU effects on color bars before enabling a camera. The ntimgui controls adjust exposure, contrast, saturation, mirroring, blur, and swirl with a movable center. The native preview and controls use Kitty raster graphics on supported terminals and glyphs elsewhere.
 - Add a plain camera page for phones in `examples/camerapage`, with `task page-serve` to host it on localhost or over HTTPS. It drives the camera's lifecycle, measures each way of taking a frame, and logs what the browser does to the stream.
 - Package the Linux picker, worker and confinement stage together with their license notices using `task package-linux`.
+- Add a guide at <https://nimbleterminal.github.io/ntcamera/docs/>, published to GitHub Pages with Camera Lab and the camera page. `task site` builds all three.

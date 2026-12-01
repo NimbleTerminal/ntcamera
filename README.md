@@ -1,6 +1,6 @@
 # ntcamera
 
-**[Try the Camera Lab demo](#camera-lab-demo)**
+[Try Camera Lab in your browser](https://nimbleterminal.github.io/ntcamera/) · [Guide](https://nimbleterminal.github.io/ntcamera/docs/) · [Camera page for a phone](https://nimbleterminal.github.io/ntcamera/page/) · [API](https://pkg.go.dev/nimbleterminal.dev/ntcamera) · [Browser API](https://pkg.go.dev/nimbleterminal.dev/ntcamera/browser?GOOS=js&GOARCH=wasm)
 
 `nimbleterminal.dev/ntcamera` brings live camera frames into Go applications. The shipping targets are browser, native Linux, and native macOS. Native capture runs in a confined worker and sends RGBA frames to the host. In a browser, the Go/WASM app requests access to the user’s camera and samples the video locally.
 
@@ -228,6 +228,8 @@ Two protocol questions remain for broader device support. Should ntmediabox defi
 ## Validation
 
 Run `task ci` for formatting, vet, tests, and cross-builds. The individual native and WASM test commands are below.
+
+The [guide](https://nimbleterminal.github.io/ntcamera/docs/) is a Hugo site in `docs/hugo`, with its theme as a git submodule. `task docs:hugo:serve` serves it while editing, and `task site` builds what GitHub Pages publishes: Camera Lab, the camera page and the guide. Both need the extended build of Hugo.
 
 ```sh
 go test -race ./...
