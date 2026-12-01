@@ -212,7 +212,7 @@ func (p *page) run(pressed float64, verb string) {
 		go takeNext(ctx, p.cam, m)
 	case "frame":
 		go takeFrame(ctx, p.cam, m)
-	case "gpu-whole", "gpu-origin0", "gpu-even", "gpu-video", "gpu-videoframe":
+	case "gpu-video", "gpu-videoframe", "gpu-crop":
 		takeGPU(ctx, m, p.cam, path)
 	}
 }
@@ -264,9 +264,10 @@ func takeFrame(ctx context.Context, cam *browser.Camera, m *meter) {
 // it asks Latest for the newest camera frame and, when that is a new one, has
 // the page upload the source to a WebGPU texture. No pixels pass through Go.
 //
-// The path chooses what is copied: the whole picture, naming no origin or the
-// origin 0,0; the crop rectangle with its sides rounded down to even; or the
-// crop rectangle as Latest gave it, from the video element or a VideoFrame.
+// A renderer uploads the whole picture, from the video element or a VideoFrame
+// made from it, and samples the crop with Sample.TexCoords. The gpu-crop path
+// copies only the crop rectangle instead, to check a browser: that copy kills
+// the page in iPhone Safari 27.2.
 func takeGPU(ctx context.Context, m *meter, cam *browser.Camera, path string) {
 	run := global.Call("pageGPUStart")
 	var seq uint64
@@ -283,14 +284,9 @@ func takeGPU(ctx context.Context, m *meter, cam *browser.Camera, path string) {
 		if err != nil || s.Seq == 0 || s.Seq == seq {
 			return nil
 		}
-		x, y, w, h, origin := s.Crop.Min.X, s.Crop.Min.Y, s.Crop.Dx(), s.Crop.Dy(), true
-		switch path {
-		case "gpu-whole":
-			x, y, w, h, origin = 0, 0, s.Width, s.Height, false
-		case "gpu-origin0":
-			x, y, w, h = 0, 0, s.Width, s.Height
-		case "gpu-even":
-			w, h = w&^1, h&^1
+		x, y, w, h, origin := 0, 0, s.Width, s.Height, false
+		if path == "gpu-crop" {
+			x, y, w, h, origin = s.Crop.Min.X, s.Crop.Min.Y, s.Crop.Dx(), s.Crop.Dy(), true
 		}
 		cost := global.Call("pageGPUUpload", run, s.Source, x, y, w, h, path == "gpu-videoframe", origin).Float()
 		got := global.Call("pageGPUTake", run)
@@ -312,7 +308,8 @@ func takeGPU(ctx context.Context, m *meter, cam *browser.Camera, path string) {
 		if done := got.Get("doneCount").Int(); done > 0 {
 			m.done = fmt.Sprintf(", GPU finished after %.1f ms", got.Get("doneSum").Float()/float64(done))
 		}
-		m.detail = fmt.Sprintf("texture %dx%d at %d,%d of %dx%d%s%s", w, h, x, y, s.Width, s.Height, skipped, m.done)
+		left, top, right, bottom := s.TexCoords()
+		m.detail = fmt.Sprintf("texture %dx%d, crop at u %.3f to %.3f, v %.3f to %.3f%s%s", w, h, left, right, top, bottom, skipped, m.done)
 		m.add(now(), 1, cost, 0, "upload call")
 		return nil
 	})

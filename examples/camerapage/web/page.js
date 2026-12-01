@@ -277,13 +277,13 @@ async function play(script, progress) {
 }
 
 // Six seconds on each path, so each logs its cost once. The copying paths
-// come first: the tall crop, the whole picture, and the smaller size. The GPU
-// uploads come last and go from the plainest to the most particular, because
-// a browser that dislikes one kills the page and ends the run there.
+// come first: the tall crop, the whole picture, and the smaller size. Then the
+// two whole-picture GPU uploads. The partial copy is left out because it kills
+// the page in iPhone Safari.
 const everyPath = "aspect:0.4615,size:1280x720,path:next,start,6,path:frame,6,close,1," +
   "aspect:0,path:frame,start,6,close,1," +
   "aspect:0.4615,size:640x360,path:frame,start,6,close,1," +
-  "size:1280x720,path:gpu-whole,start,6,path:gpu-origin0,6,path:gpu-even,6,path:gpu-video,6,path:gpu-videoframe,6,close,1," +
+  "size:1280x720,path:gpu-video,start,6,path:gpu-videoframe,6,close,1," +
   "path:next,send";
 byId("measure").addEventListener("click", async () => {
   const button = byId("measure");
