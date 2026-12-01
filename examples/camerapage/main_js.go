@@ -360,7 +360,7 @@ func (m *meter) take(w *window, seconds float64) string {
 // watch reports the camera's state and settings when they change, the meter
 // every second on the status line, and every five seconds in the log.
 func watch(ctx context.Context, cam *browser.Camera, m *meter) {
-	states := [...]string{"live", "muted", "ended", "paused", "starting"}
+	states := [...]string{"live", "interrupted", "closed", "paused", "starting", "lost"}
 	tick := time.NewTicker(250 * time.Millisecond)
 	defer tick.Stop()
 	state := browser.State(-1)

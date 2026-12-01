@@ -211,12 +211,13 @@ type State int
 const (
 	// StateLive means the camera is capturing.
 	StateLive State = iota
-	// StateMuted means the browser reports the source as temporarily unable
-	// to provide frames. The camera is still held. Frames may be black or
-	// stop until it resumes.
+	// StateMuted means capture is interrupted: the browser reports the
+	// source as temporarily unable to provide frames, as when a phone
+	// sends the page to the background or another app takes the camera.
+	// The camera is still held. Frames may be black or stop. It returns to
+	// StateLive by itself.
 	StateMuted
-	// StateEnded means capture is over: Close was called, the user revoked
-	// access, or the device went away.
+	// StateEnded means the camera was closed.
 	StateEnded
 	// StatePaused means Pause stopped the camera and Resume can start it.
 	// The camera is off.
@@ -224,17 +225,20 @@ const (
 	// StateStarting means Resume is waiting for the browser or for the
 	// first picture.
 	StateStarting
+	// StateLost means capture ended by itself: the user revoked access or
+	// the device went away. Resume asks for the camera again.
+	StateLost
 )
 
-// State reads the camera's state from its tracks. Call it from the UI tick to
-// drive a camera indicator.
+// State reads the camera's state from its tracks. Call it each frame or from
+// the UI tick, to drive a camera indicator and to notice an interruption.
 func (c *Camera) State() (state State) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	var err error
 	defer func() {
 		if err != nil {
-			state = StateEnded
+			state = StateLost
 		}
 	}()
 	defer catchJS(&err)
@@ -246,9 +250,10 @@ func (c *Camera) State() (state State) {
 	case c.paused:
 		return StatePaused
 	case !c.stream.Get("active").Bool():
-		return StateEnded
+		return StateLost
 	}
-	state = StateEnded
+	c.wake()
+	state = StateLost
 	tracks := c.stream.Call("getTracks")
 	for i := range tracks.Length() {
 		track := tracks.Index(i)
@@ -364,11 +369,14 @@ type Camera struct {
 	paced      bool
 	callbackAt time.Time
 	onFrame    js.Func
-	handle     js.Value
-	waiter     chan sampled
-	presented  uint64
-	polled     uint64 // pictures delivered by polling since presented was read
-	dropped    uint64
+	// wokeAt is when wake last played the video. ignore swallows a refusal.
+	wokeAt    time.Time
+	ignore    js.Func
+	handle    js.Value
+	waiter    chan sampled
+	presented uint64
+	polled    uint64 // pictures delivered by polling since presented was read
+	dropped   uint64
 }
 
 var errOvertaken = errors.New("ntcamera: paused before the camera started")
@@ -466,7 +474,8 @@ func Open(ctx context.Context, opts Options) (camera *Camera, err error) {
 	if !graphics.Truthy() {
 		return nil, unsupported("no 2D canvas")
 	}
-	c = &Camera{video: video, canvas: canvas, graphics: graphics, width: opts.Width, height: opts.Height, aspect: opts.Aspect, mirror: opts.Mirror, facing: opts.Facing, done: make(chan struct{}), constraints: opts.constraints(), paused: true}
+	ignore := js.FuncOf(func(js.Value, []js.Value) any { return nil })
+	c = &Camera{ignore: ignore, video: video, canvas: canvas, graphics: graphics, width: opts.Width, height: opts.Height, aspect: opts.Aspect, mirror: opts.Mirror, facing: opts.Facing, done: make(chan struct{}), constraints: opts.constraints(), paused: true}
 	if err := c.Resume(ctx); err != nil {
 		return nil, err
 	}
@@ -508,8 +517,8 @@ func (c *Camera) release() {
 	c.video.Set("srcObject", js.Null())
 }
 
-// Resume turns a paused camera on with the options given to Open and waits
-// for the first picture. Startup reports how long that took. The browser may
+// Resume turns a paused or lost camera on with the options given to Open and
+// waits for the first picture. Startup reports how long that took. The browser may
 // ask the user again. Resuming a live camera does nothing. If Pause or Close
 // is called meanwhile, Resume stops what it started and returns an error.
 // Like Open, call it in a goroutine when in a syscall/js event handler.
@@ -526,9 +535,13 @@ func (c *Camera) Resume(ctx context.Context) (err error) {
 	case c.starting:
 		c.mu.Unlock()
 		return errors.New("ntcamera: the camera is already starting")
-	case !c.paused:
+	case !c.paused && c.stream.Get("active").Bool():
 		c.mu.Unlock()
 		return nil
+	}
+	if !c.paused {
+		// Capture ended by itself. Let go of the dead stream.
+		c.release()
 	}
 	c.starting = true
 	c.gen++
@@ -724,7 +737,21 @@ func (c *Camera) check() (idle bool, err error) {
 	case !c.stream.Get("active").Bool():
 		return true, ErrStreamLost
 	}
+	c.wake()
 	return false, nil
+}
+
+// wake plays the video again when the browser has paused it, as a phone can
+// when it takes the camera away for a while. Nothing else would restart it.
+// The browser may refuse, so this tries once in each stall interval.
+func (c *Camera) wake() {
+	if !c.video.Get("paused").Truthy() || time.Since(c.wokeAt) < stallInterval {
+		return
+	}
+	c.wokeAt = time.Now()
+	if playing := c.video.Call("play"); playing.Truthy() && playing.Get("catch").Type() == js.TypeFunction {
+		playing.Call("catch", c.ignore)
+	}
 }
 
 // live reports whether frame callbacks are running. A hidden page can pause
@@ -1035,6 +1062,7 @@ func (c *Camera) Close() (err error) {
 		close(c.done)
 		c.release()
 		c.stopCallbacks()
+		c.ignore.Release()
 	}
 	return nil
 }

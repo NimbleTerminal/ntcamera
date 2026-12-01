@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add `browser.StateLost` for a camera the browser or device ended. `StateEnded` now means only a closed camera. `Resume` restarts a lost camera. The package plays the video again when the browser paused it during an interruption.
 - Add `Options.Aspect` to center-crop the browser picture and `Options.Mirror` to flip it. A camera the browser reports as front-facing is now mirrored by default, which changes what `Frame` returns on a phone. Set `MirrorOff` to keep the old picture. `Frame` and `Next` return pixels with both applied. Add `Camera.Latest`, which describes the newest frame without copying it, for callers that upload the video element to a GPU texture. `Sample` gains `Seq`, `Source`, `Width`, `Height`, `Crop` and `Mirrored`.
 - `Frame` in the browser now returns each camera frame once where the browser reports frames. It used to return a picture again whenever the playback time moved.
 - Add `browser.Request` to settle camera permission ahead of time, and `Camera.Pause`, `Camera.Resume` and `Camera.Startup`. `Open` now returns once the first picture is ready. Add `ErrNoCamera`, `ErrCameraInUse`, `ErrInsecureContext`, `ErrUnsupported` and `ErrStreamLost`, and the states `StatePaused` and `StateStarting`. `ErrDeviceUnavailable` still matches a missing or busy camera. A stream the browser ended now returns `ErrStreamLost`, which also matches `io.EOF`.

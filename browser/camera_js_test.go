@@ -17,7 +17,7 @@ import (
 func installMock(frameCallbacks bool) js.Value {
 	return js.Global().Call("eval", `(frameCallbacks => {
 		const nav = globalThis.navigator ??= {};
-		const mock = {stops: 0, cancelled: 0, requests: 0, elements: 0, reads: 0, pending: null};
+		const mock = {stops: 0, cancelled: 0, requests: 0, elements: 0, reads: 0, plays: 0, caught: 0, pending: null};
 		mock.settings = {width: 8, height: 4, frameRate: 30, facingMode: "user", deviceId: "selected"};
 		// Every grant is a new stream with a new track, as in a browser.
 		const grant = () => {
@@ -29,7 +29,7 @@ func installMock(frameCallbacks bool) js.Value {
 			return stream;
 		};
 		mock.grant = () => mock.resolve(grant());
-		const video = {currentTime: 1, videoWidth: 8, videoHeight: 4, readyState: 2, play: () => ({then: resolve => resolve()})};
+		const video = {currentTime: 1, videoWidth: 8, videoHeight: 4, readyState: 2, paused: false, play: () => { mock.plays++; return {then: resolve => resolve(), catch: () => { mock.caught++; }}; }};
 		if (frameCallbacks) {
 			video.requestVideoFrameCallback = callback => { mock.pending = callback; return 7; };
 			video.cancelVideoFrameCallback = handle => { if (handle === 7 && mock.pending) { mock.pending = null; mock.cancelled++; } };
@@ -718,6 +718,53 @@ func TestFrameReturnsEachPresentedFrameOnce(t *testing.T) {
 	}
 }
 
+func TestALostCameraCanBeResumed(t *testing.T) {
+	c, mock := openMock(t, false)
+	lost := mock.Get("stream")
+	mock.Get("track").Set("readyState", "ended")
+	lost.Set("active", false)
+	if got := c.State(); got != StateLost {
+		t.Fatalf("lost camera is %v", got)
+	}
+	if err := c.Resume(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if mock.Get("requests").Int() != 2 || c.State() != StateLive || mock.Get("stream").Equal(lost) {
+		t.Fatalf("after Resume: %d requests, state %v", mock.Get("requests").Int(), c.State())
+	}
+	if img, err := c.Frame(); img == nil || err != nil {
+		t.Fatalf("Frame after Resume: %v, %v", img, err)
+	}
+}
+
+// A phone can pause the video element when it takes the camera away for a
+// while. Nothing starts it again unless the page does.
+func TestAnInterruptedVideoIsPlayedAgain(t *testing.T) {
+	c, mock := openMock(t, false)
+	plays := mock.Get("plays").Int()
+	if _, err := c.Latest(); err != nil || mock.Get("plays").Int() != plays {
+		t.Fatalf("a playing video was played again: %v", err)
+	}
+	mock.Get("video").Set("paused", true)
+	if _, err := c.Latest(); err != nil || mock.Get("plays").Int() != plays+1 || mock.Get("caught").Int() != 1 {
+		t.Fatalf("%d plays and %d rejection handlers after an interruption: %v", mock.Get("plays").Int()-plays, mock.Get("caught").Int(), err)
+	}
+	// Not on every frame while the browser refuses.
+	c.Latest()
+	c.Frame()
+	c.State()
+	if got := mock.Get("plays").Int(); got != plays+1 {
+		t.Fatalf("%d plays in one interval", got-plays)
+	}
+	c.Pause()
+	mock.Set("plays", 0)
+	c.Latest()
+	c.State()
+	if mock.Get("plays").Int() != 0 {
+		t.Fatal("a paused camera was played")
+	}
+}
+
 func TestStateFollowsTheTrack(t *testing.T) {
 	c, mock := openMock(t, false)
 	if got := c.State(); got != StateLive {
@@ -728,8 +775,9 @@ func TestStateFollowsTheTrack(t *testing.T) {
 		t.Fatalf("muted track is %v", got)
 	}
 	mock.Get("track").Set("muted", false)
+	// A track the browser or the device ended is lost, not closed.
 	mock.Get("track").Set("readyState", "ended")
-	if got := c.State(); got != StateEnded {
+	if got := c.State(); got != StateLost {
 		t.Fatalf("ended track is %v", got)
 	}
 	mock.Get("track").Set("readyState", "live")
