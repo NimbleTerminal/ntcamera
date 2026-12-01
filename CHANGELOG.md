@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Update Camera Lab to Booba v0.13.1, and Camera Lab and the picker to Bubble Tea v2.2.0 with the fork commit Booba v0.13.1 uses. The gogpu packages stay at the versions ntgpuimage v0.6.0 builds with.
 - Require the ntconfine commit that will be v0.3.0, pinned by commit until that release is tagged. It carries the macOS camera policy, so `task picker`, `task demo` and `task test-macos-worker` no longer need an ntconfine checkout beside this one. Ship the confinement stage built from the same version as the host: the v0.3 stage rejects fields it does not know. Until the tag exists each `go.mod` replaces `ntconfine/pkg/confine` v0.3.0 with that commit, and a module that imports the native package needs the same line. One that imports only `ntcamera/browser` does not.
 - Add `Sample.TexCoords`, which places the crop in a texture holding the whole picture and reverses it for a mirrored one. Upload the whole video picture and crop when sampling: a partial `copyExternalImageToTexture` killed the page in Safari 27.2 on an iPhone.
 - The browser output bounds now follow the picture's orientation. The longer of `Width` and `Height` bounds the picture's longer side, so an upright phone's portrait picture is no longer shrunk to fit landscape bounds. A caller that gave portrait bounds for a landscape camera now gets a larger image.

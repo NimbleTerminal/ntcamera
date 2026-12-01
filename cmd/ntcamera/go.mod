@@ -3,9 +3,9 @@ module nimbleterminal.dev/ntcamera/cmd/ntcamera
 go 1.26.8
 
 require (
-	charm.land/bubbletea/v2 v2.1.2
-	github.com/charmbracelet/x/ansi v0.11.9
-	github.com/spf13/pflag v1.0.10
+	charm.land/bubbletea/v2 v2.2.0
+	github.com/charmbracelet/x/ansi v0.12.0
+	github.com/spf13/pflag v1.1.0
 	nimbleterminal.dev/ntcamera v0.0.0
 	nimbleterminal.dev/ntmediabox v0.2.0
 	nimbleterminal.dev/ntpicture v0.2.0
@@ -13,7 +13,7 @@ require (
 
 require (
 	github.com/charmbracelet/colorprofile v0.4.3 // indirect
-	github.com/charmbracelet/ultraviolet v0.0.0-20261023060817-a45b7c86333f // indirect
+	github.com/charmbracelet/ultraviolet v0.0.0-20261125122737-8ed499892fb4 // indirect
 	github.com/charmbracelet/x/term v0.2.2 // indirect
 	github.com/charmbracelet/x/termios v0.1.1 // indirect
 	github.com/charmbracelet/x/windows v0.2.2 // indirect
@@ -34,6 +34,6 @@ require (
 
 replace nimbleterminal.dev/ntcamera => ../..
 
-replace charm.land/bubbletea/v2 => github.com/neomantra/bubbletea/v2 v2.0.0-20261020122444-536722b0bdb6
+replace charm.land/bubbletea/v2 => github.com/neomantra/bubbletea/v2 v2.0.0-20261126145951-23be5791808c
 
 replace nimbleterminal.dev/ntconfine/pkg/confine v0.3.0 => nimbleterminal.dev/ntconfine/pkg/confine v0.2.1-0.20261201184238-913c67d5c801
