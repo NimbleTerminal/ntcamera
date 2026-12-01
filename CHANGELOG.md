@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add `Options.Aspect` to center-crop the browser picture and `Options.Mirror` to flip it. A camera the browser reports as front-facing is now mirrored by default, which changes what `Frame` returns on a phone. Set `MirrorOff` to keep the old picture. `Frame` and `Next` return pixels with both applied. Add `Camera.Latest`, which describes the newest frame without copying it, for callers that upload the video element to a GPU texture. `Sample` gains `Seq`, `Source`, `Width`, `Height`, `Crop` and `Mirrored`.
+- `Frame` in the browser now returns each camera frame once where the browser reports frames. It used to return a picture again whenever the playback time moved.
 - Add `browser.Request` to settle camera permission ahead of time, and `Camera.Pause`, `Camera.Resume` and `Camera.Startup`. `Open` now returns once the first picture is ready. Add `ErrNoCamera`, `ErrCameraInUse`, `ErrInsecureContext`, `ErrUnsupported` and `ErrStreamLost`, and the states `StatePaused` and `StateStarting`. `ErrDeviceUnavailable` still matches a missing or busy camera. A stream the browser ended now returns `ErrStreamLost`, which also matches `io.EOF`.
 - Add a plain camera page for phones in `examples/camerapage`, with `task page-serve` to host it on localhost or over HTTPS. It drives the camera's lifecycle, measures each way of taking a frame, and logs what the browser does to the stream.
 - Add `Facing` and `FrameRate` to `browser.Options` to prefer a front or rear camera and a capture rate. Add `Camera.Settings` to report the size, rate, facing, device ID and label the browser gave, and `Camera.Video` to return the playing video element.

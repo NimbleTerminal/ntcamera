@@ -41,7 +41,7 @@ func capture(parent context.Context, device string, frame func(*image.RGBA)) err
 	if doc.Get("hidden").Bool() {
 		return errHidden
 	}
-	opened, err := browser.Open(ctx, browser.Options{DeviceID: device, Width: 480, Height: 360})
+	opened, err := browser.Open(ctx, browser.Options{DeviceID: device, Width: 480, Height: 360, Mirror: browser.MirrorOff})
 	if err != nil {
 		return err
 	}

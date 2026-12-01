@@ -3,6 +3,7 @@ package browser
 import (
 	"context"
 	"errors"
+	"image"
 	"io"
 	"slices"
 	"syscall/js"
@@ -16,7 +17,7 @@ import (
 func installMock(frameCallbacks bool) js.Value {
 	return js.Global().Call("eval", `(frameCallbacks => {
 		const nav = globalThis.navigator ??= {};
-		const mock = {stops: 0, cancelled: 0, requests: 0, elements: 0, pending: null};
+		const mock = {stops: 0, cancelled: 0, requests: 0, elements: 0, reads: 0, pending: null};
 		mock.settings = {width: 8, height: 4, frameRate: 30, facingMode: "user", deviceId: "selected"};
 		// Every grant is a new stream with a new track, as in a browser.
 		const grant = () => {
@@ -40,7 +41,30 @@ func installMock(frameCallbacks bool) js.Value {
 			};
 		}
 		mock.video = video;
-		const graphics = {drawImage() {}, getImageData(x,y,w,h) { return {data: new Uint8ClampedArray(w*h*4).fill(255)} }};
+		// With mock.picture set the canvas samples a camera picture whose
+		// pixel at (x, y) is red x, green y, as drawImage and a horizontal
+		// flip would. Otherwise every pixel is white.
+		const graphics = {
+			transform: [1, 0, 0, 1, 0, 0],
+			setTransform(...m) { graphics.transform = m; },
+			drawImage(source, ...r) {
+				const [sx, sy, sw, sh, dx, dy, dw, dh] = r.length === 4 ? [0, 0, video.videoWidth, video.videoHeight, ...r] : r;
+				graphics.drawn = {sx, sy, sw, sh, dx, dy, dw, dh, flip: graphics.transform[0] < 0, shift: graphics.transform[4]};
+			},
+			getImageData(x, y, w, h) {
+				mock.reads++;
+				const data = new Uint8ClampedArray(w*h*4).fill(255);
+				const d = graphics.drawn;
+				if (mock.picture && d) for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
+					const u = d.flip ? d.shift - 1 - i : i;
+					const k = (j*w + i) * 4;
+					data[k] = Math.floor(d.sx + (u - d.dx + 0.5) * d.sw / d.dw);
+					data[k+1] = Math.floor(d.sy + (j - d.dy + 0.5) * d.sh / d.dh);
+					data[k+2] = 0;
+				}
+				return {data};
+			},
+		};
 		const canvas = {width: 0, height: 0, getContext: () => graphics};
 		globalThis.document = {createElement: tag => { mock.elements++; return tag === "video" ? video : canvas; }};
 		nav.mediaDevices = {getUserMedia: opts => {
@@ -58,8 +82,13 @@ var testOptions = Options{DeviceID: "selected", Width: 4, Height: 3}
 
 func openMock(t *testing.T, frameCallbacks bool) (*Camera, js.Value) {
 	t.Helper()
+	return openWith(t, frameCallbacks, testOptions)
+}
+
+func openWith(t *testing.T, frameCallbacks bool, opts Options) (*Camera, js.Value) {
+	t.Helper()
 	mock := installMock(frameCallbacks)
-	c, err := Open(context.Background(), testOptions)
+	c, err := Open(context.Background(), opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -521,6 +550,171 @@ func TestPauseOrCloseDuringResumeStopsTheLateStream(t *testing.T) {
 		if mock.Get("stops").Int() != 2 || mock.Get("stream").Get("active").Bool() || c.State() != want {
 			t.Fatalf("%s: %d tracks stopped, state %v", interrupt, mock.Get("stops").Int(), c.State())
 		}
+	}
+}
+
+func TestCropIsTheLargestCenteredRectangleOfTheShape(t *testing.T) {
+	tall := 9 / 19.5
+	for _, tc := range []struct {
+		w, h   int
+		aspect float64
+		want   image.Rectangle
+	}{
+		{720, 1280, 0, image.Rect(0, 0, 720, 1280)},
+		{720, 1280, tall, image.Rect(64, 0, 655, 1280)},
+		{1280, 720, tall, image.Rect(474, 0, 806, 720)},
+		{720, 1280, 16.0 / 9, image.Rect(0, 437, 720, 842)},
+		{8, 4, 2, image.Rect(0, 0, 8, 4)},
+		{1, 1, 5, image.Rect(0, 0, 1, 1)},
+	} {
+		if got := cropRect(tc.w, tc.h, tc.aspect); got != tc.want {
+			t.Errorf("crop of %dx%d to %.3f: %v, want %v", tc.w, tc.h, tc.aspect, got, tc.want)
+		}
+	}
+	installMock(false)
+	if _, err := Open(context.Background(), Options{Width: 4, Height: 4, Aspect: -1}); err == nil {
+		t.Error("a negative aspect was accepted")
+	}
+}
+
+func TestLatestDescribesTheFrameWithoutCopyingIt(t *testing.T) {
+	c, mock := openWith(t, true, Options{Facing: FacingUser, Width: 8, Height: 8, Aspect: 1})
+	first, err := c.Latest()
+	if err != nil || first.Seq == 0 {
+		t.Fatalf("no frame when Open returned: %+v, %v", first, err)
+	}
+	mock.Call("present", metadata(map[string]any{"presentedFrames": 4, "captureTime": 12.5}))
+	s, err := c.Latest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Seq != first.Seq+1 || s.Kind != TimeCapture || s.Time != 12500*time.Microsecond || s.Presented != 4 {
+		t.Fatalf("frame %+v after %+v", s, first)
+	}
+	if !s.Source.Equal(mock.Get("video")) || s.Image != nil || s.Width != 8 || s.Height != 4 {
+		t.Fatalf("source of %+v", s)
+	}
+	if s.Crop != image.Rect(2, 0, 6, 4) || !s.Mirrored {
+		t.Fatalf("crop %v mirrored %v", s.Crop, s.Mirrored)
+	}
+	if again, _ := c.Latest(); again.Seq != s.Seq {
+		t.Fatalf("sequence moved without a frame: %d then %d", s.Seq, again.Seq)
+	}
+	if mock.Get("reads").Int() != 0 {
+		t.Fatal("Latest copied pixels")
+	}
+	c.Pause()
+	if s, err := c.Latest(); err != nil || s.Seq != 0 {
+		t.Fatalf("paused: %+v, %v", s, err)
+	}
+	c.Close()
+	if _, err := c.Latest(); !errors.Is(err, io.EOF) {
+		t.Fatalf("closed: %v", err)
+	}
+}
+
+func TestLatestFollowsPlaybackWithoutFrameCallbacks(t *testing.T) {
+	c, mock := openMock(t, false)
+	first, _ := c.Latest()
+	if first.Seq == 0 || first.Kind != TimeDelivery || first.Time <= 0 {
+		t.Fatalf("first frame %+v", first)
+	}
+	if s, _ := c.Latest(); s.Seq != first.Seq {
+		t.Fatal("sequence moved while playback stood still")
+	}
+	mock.Get("video").Set("currentTime", 9)
+	if s, _ := c.Latest(); s.Seq != first.Seq+1 {
+		t.Fatalf("sequence %d after a new picture, want %d", s.Seq, first.Seq+1)
+	}
+}
+
+// The no-copy path gives the crop and the mirror as numbers for the caller to
+// apply. The copying path applies them. Both must show the same picture.
+func TestPixelsAreCroppedAndMirroredAsTheFrameSays(t *testing.T) {
+	for _, mirror := range []Mirror{MirrorOn, MirrorOff} {
+		c, mock := openWith(t, true, Options{Width: 8, Height: 8, Aspect: 1, Mirror: mirror})
+		mock.Set("picture", true)
+		done := startNext(context.Background(), c)
+		mock.Call("present", metadata(map[string]any{"presentedFrames": 1, "captureTime": 1.0}))
+		copied := await1(t, done)
+		described, err := c.Latest()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if described.Seq != copied.Seq || described.Crop != copied.Crop || described.Mirrored != copied.Mirrored || described.Mirrored != (mirror == MirrorOn) {
+			t.Fatalf("mirror %v: the two paths describe the frame differently: %+v and %+v", mirror, described, copied)
+		}
+		crop := described.Crop
+		if copied.Image.Rect != image.Rect(0, 0, crop.Dx(), crop.Dy()) || crop.Dx() != 4 {
+			t.Fatalf("mirror %v: image %v for crop %v", mirror, copied.Image.Rect, crop)
+		}
+		// What a caller shows from the source: the crop, flipped left to
+		// right when mirrored.
+		for y := range crop.Dy() {
+			for x := range crop.Dx() {
+				sx := crop.Min.X + x
+				if described.Mirrored {
+					sx = crop.Max.X - 1 - x
+				}
+				got := copied.Image.RGBAAt(x, y)
+				if int(got.R) != sx || int(got.G) != crop.Min.Y+y {
+					t.Fatalf("mirror %v: pixel (%d,%d) shows source (%d,%d), want (%d,%d)", mirror, x, y, got.R, got.G, sx, crop.Min.Y+y)
+				}
+			}
+		}
+		c.Close()
+	}
+	// The output bounds still cap the copy.
+	c, _ := openWith(t, false, Options{Width: 2, Height: 2, Aspect: 1})
+	if img, err := c.Frame(); err != nil || img == nil || img.Rect != image.Rect(0, 0, 2, 2) {
+		t.Fatalf("capped copy: %v, %v", img, err)
+	}
+}
+
+func TestAFrontCameraIsMirroredUnlessToldOtherwise(t *testing.T) {
+	for _, tc := range []struct {
+		reported any
+		opts     Options
+		want     bool
+	}{
+		{"user", Options{}, true},
+		{"environment", Options{}, false},
+		{"environment", Options{Facing: FacingUser}, false},
+		{js.Undefined(), Options{Facing: FacingUser}, true},
+		{js.Undefined(), Options{}, false},
+		{"user", Options{Mirror: MirrorOff}, false},
+		{"environment", Options{Mirror: MirrorOn}, true},
+	} {
+		mock := installMock(false)
+		mock.Get("settings").Set("facingMode", tc.reported)
+		tc.opts.Width, tc.opts.Height = 4, 4
+		c, err := Open(context.Background(), tc.opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s, _ := c.Latest(); s.Mirrored != tc.want {
+			t.Errorf("camera facing %v with %+v: mirrored %v", tc.reported, tc.opts, s.Mirrored)
+		}
+		c.Close()
+	}
+}
+
+func TestFrameReturnsEachPresentedFrameOnce(t *testing.T) {
+	c, mock := openMock(t, true)
+	if img, err := c.Frame(); img == nil || err != nil {
+		t.Fatalf("first picture: %v, %v", img, err)
+	}
+	// Chrome moves currentTime between camera frames. That is not a frame.
+	mock.Get("video").Set("currentTime", 1.005)
+	if img, _ := c.Frame(); img != nil {
+		t.Fatal("Frame returned the same camera frame twice")
+	}
+	mock.Call("present", metadata(map[string]any{"presentedFrames": 2, "captureTime": 5.0}))
+	if img, _ := c.Frame(); img == nil {
+		t.Fatal("Frame missed a presented frame")
+	}
+	if img, _ := c.Frame(); img != nil {
+		t.Fatal("Frame returned the presented frame twice")
 	}
 }
 

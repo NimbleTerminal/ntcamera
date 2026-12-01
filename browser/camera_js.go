@@ -59,7 +59,24 @@ type Options struct {
 	// FrameRate prefers a capture rate in frames a second. Zero leaves it
 	// to the browser.
 	FrameRate float64
+	// Aspect crops the picture to this shape, width over height, keeping
+	// the largest centered rectangle. Zero keeps the camera's shape.
+	Aspect float64
+	// Mirror flips the picture left to right, as a mirror shows a face.
+	Mirror Mirror
 }
+
+// Mirror says whether to flip the picture left to right.
+type Mirror int
+
+const (
+	// MirrorAuto mirrors a front camera and no other. Where the browser
+	// does not say which way the camera points, a camera asked for with
+	// FacingUser counts as a front camera.
+	MirrorAuto Mirror = iota
+	MirrorOn
+	MirrorOff
+)
 
 // Settings is what the browser is delivering now. A phone changes Width and
 // Height when it is rotated, so read Settings again when the size matters.
@@ -89,12 +106,19 @@ const (
 	TimeCapture
 )
 
-// Sample is one frame with the browser's timing for it.
+// Sample is one camera frame and what is known about it.
+//
+// Next and Latest describe the same frame the same way. Next also copies its
+// pixels into Image, with the crop and the mirror applied. Latest copies
+// nothing: the caller hands Source to the browser, takes the Crop rectangle
+// from it, and flips the result left to right when Mirrored is set.
 type Sample struct {
+	// Image is the picture as tightly packed sRGB RGBA, cropped to Crop,
+	// mirrored when Mirrored is set, and scaled down to fit the Options
+	// bounds. Latest leaves it nil.
 	Image *image.RGBA
-	// Time is on the timeline performance.now() reads in this page: the
-	// duration since the page's time origin. It is monotonic. Browsers
-	// coarsen it, so treat it as millisecond-accurate at best.
+	// Time is on the page's performance.now() timeline. Browsers coarsen
+	// it, so treat it as millisecond-accurate at best.
 	Time time.Duration
 	Kind TimeKind
 	// Presented is the video element's running count of presented frames,
@@ -105,6 +129,21 @@ type Sample struct {
 	// skipped the callback. It only grows where Presented is reported, so
 	// frames missed while Next polls are added at the next frame callback.
 	Dropped uint64
+
+	// Seq goes up by one for each new camera frame. It never goes back,
+	// also across Pause and Resume. Zero means there is no frame.
+	Seq uint64
+	// Source is the HTMLVideoElement playing the camera. It shows the
+	// newest frame at the moment it is used, so upload it in the same turn
+	// of the event loop that returned this Sample, or the picture can be a
+	// frame newer than Seq.
+	Source js.Value
+	// Width and Height are the size of the camera picture in Source.
+	Width, Height int
+	// Crop is the part of the camera picture to show, in its pixels.
+	Crop image.Rectangle
+	// Mirrored means the picture is to be shown flipped left to right.
+	Mirrored bool
 }
 
 // The failure reasons a caller can test for with errors.Is.
@@ -296,9 +335,20 @@ type Camera struct {
 	mu                              sync.Mutex
 	stream, video, canvas, graphics js.Value
 	width, height                   int
-	lastTime                        float64
+	aspect                          float64
+	mirror                          Mirror
+	facing                          Facing
+	mirrored                        bool
 	closed                          bool
 	done                            chan struct{}
+
+	// seq counts camera frames and latest describes the newest. A frame
+	// callback counts one. Without callbacks a change of playback time
+	// does, noted in seenTime. readSeq is the frame Frame or a polling
+	// Next last copied.
+	seq, readSeq uint64
+	latest       stamp
+	seenTime     float64
 
 	// The camera is off while paused, and stream is then undefined.
 	// starting is set while Resume waits. gen changes whenever Pause, Resume
@@ -309,15 +359,16 @@ type Camera struct {
 	startup          time.Duration
 
 	// Frame callbacks, where the video element offers them. onFrame stays
-	// registered until Close. stalled is set while it is not being run.
-	paced     bool
-	stalled   bool
-	onFrame   js.Func
-	handle    js.Value
-	waiter    chan sampled
-	presented uint64
-	polled    uint64 // pictures delivered by polling since presented was read
-	dropped   uint64
+	// registered until Close. callbackAt is when one last ran, or when the
+	// camera last started.
+	paced      bool
+	callbackAt time.Time
+	onFrame    js.Func
+	handle     js.Value
+	waiter     chan sampled
+	presented  uint64
+	polled     uint64 // pictures delivered by polling since presented was read
+	dropped    uint64
 }
 
 var errOvertaken = errors.New("ntcamera: paused before the camera started")
@@ -397,6 +448,9 @@ func Open(ctx context.Context, opts Options) (camera *Camera, err error) {
 	if opts.Width < 1 || opts.Height < 1 || opts.Width > 4096 || opts.Height > 4096 {
 		return nil, errors.New("ntcamera: invalid browser frame bounds")
 	}
+	if !(opts.Aspect >= 0 && opts.Aspect <= 4096) {
+		return nil, errors.New("ntcamera: invalid browser frame aspect")
+	}
 	if _, err := mediaDevices(); err != nil {
 		return nil, err
 	}
@@ -412,7 +466,7 @@ func Open(ctx context.Context, opts Options) (camera *Camera, err error) {
 	if !graphics.Truthy() {
 		return nil, unsupported("no 2D canvas")
 	}
-	c = &Camera{video: video, canvas: canvas, graphics: graphics, width: opts.Width, height: opts.Height, lastTime: -1, done: make(chan struct{}), constraints: opts.constraints(), paused: true}
+	c = &Camera{video: video, canvas: canvas, graphics: graphics, width: opts.Width, height: opts.Height, aspect: opts.Aspect, mirror: opts.Mirror, facing: opts.Facing, done: make(chan struct{}), constraints: opts.constraints(), paused: true}
 	if err := c.Resume(ctx); err != nil {
 		return nil, err
 	}
@@ -496,8 +550,15 @@ func (c *Camera) Resume(ctx context.Context) (err error) {
 		c.release()
 		return err
 	}
-	c.lastTime, c.presented, c.polled = -1, 0, 0
+	c.presented, c.polled = 0, 0
 	c.startup = time.Since(began)
+	c.mirrored = c.mirror == MirrorOn || c.mirror == MirrorAuto && c.frontCamera()
+	// The first picture is ready and counts as a frame. Frame callbacks get
+	// the stall interval from now to start running.
+	c.callbackAt = time.Now()
+	c.seenTime = c.video.Get("currentTime").Float()
+	c.seq++
+	c.latest = stamp{time: now()}
 	return nil
 }
 
@@ -547,6 +608,20 @@ func (c *Camera) start(ctx context.Context, gen uint64) error {
 		case <-tick.C:
 		}
 	}
+}
+
+// frontCamera reports whether the open camera points at the user.
+func (c *Camera) frontCamera() bool {
+	if tracks := c.stream.Call("getTracks"); tracks.Length() > 0 && tracks.Index(0).Get("getSettings").Type() == js.TypeFunction {
+		switch text(tracks.Index(0).Call("getSettings").Get("facingMode")) {
+		case "user":
+			return true
+		case "":
+		default:
+			return false
+		}
+	}
+	return c.facing == FacingUser
 }
 
 // Startup reports how long the last Open or Resume took, from the call to the
@@ -630,10 +705,100 @@ func await(ctx context.Context, promise js.Value, discard func(js.Value)) (js.Va
 	}
 }
 
-// Frame samples the current video into an owned RGBA image. It returns nil,
-// nil before a sample is ready, while the playback time is unchanged, and
-// while the camera is paused. After Close it returns io.EOF. When the browser
-// or the device ended capture it returns ErrStreamLost.
+// stamp is what the browser said about one frame.
+type stamp struct {
+	time      time.Duration
+	kind      TimeKind
+	presented uint64
+}
+
+// check reports why the camera has no picture now: io.EOF once closed,
+// ErrStreamLost when capture ended by itself, and idle while it is paused or
+// starting.
+func (c *Camera) check() (idle bool, err error) {
+	switch {
+	case c.closed:
+		return true, io.EOF
+	case c.paused || c.starting:
+		return true, nil
+	case !c.stream.Get("active").Bool():
+		return true, ErrStreamLost
+	}
+	return false, nil
+}
+
+// live reports whether frame callbacks are running. A hidden page can pause
+// them, and Next and Latest then follow the playback time.
+func (c *Camera) live() bool {
+	return c.paced && time.Since(c.callbackAt) < stallInterval
+}
+
+// observe counts a frame when the playback time has moved. It stands in for
+// frame callbacks while they are not running.
+func (c *Camera) observe() {
+	if c.live() || c.video.Get("readyState").Int() < 2 {
+		return
+	}
+	if t := c.video.Get("currentTime").Float(); t != c.seenTime {
+		c.seenTime = t
+		c.seq++
+		c.latest = stamp{time: now()}
+	}
+}
+
+// describe fills in how the newest frame is to be shown. It reports false
+// before the camera has a picture.
+func (c *Camera) describe(s *Sample) bool {
+	w, h := c.video.Get("videoWidth").Int(), c.video.Get("videoHeight").Int()
+	if c.seq == 0 || w < 1 || h < 1 {
+		return false
+	}
+	s.Time, s.Kind, s.Presented = c.latest.time, c.latest.kind, c.latest.presented
+	s.Seq, s.Dropped = c.seq, c.dropped
+	s.Source, s.Width, s.Height = c.video, w, h
+	s.Crop, s.Mirrored = cropRect(w, h, c.aspect), c.mirrored
+	return true
+}
+
+// cropRect returns the largest centered rectangle of the shape aspect, width
+// over height, in a w by h picture. An aspect of zero keeps the whole picture.
+func cropRect(w, h int, aspect float64) image.Rectangle {
+	if aspect > 0 && float64(w) > float64(h)*aspect {
+		cw := min(max(int(float64(h)*aspect+0.5), 1), w)
+		x := (w - cw) / 2
+		return image.Rect(x, 0, x+cw, h)
+	}
+	if aspect > 0 {
+		ch := min(max(int(float64(w)/aspect+0.5), 1), h)
+		y := (h - ch) / 2
+		return image.Rect(0, y, w, y+ch)
+	}
+	return image.Rect(0, 0, w, h)
+}
+
+// Latest describes the newest camera frame without copying its pixels. Call
+// it from the render loop and act when Seq has changed. The Sample has a zero
+// Seq while the camera is paused or has no picture yet. After Close it returns
+// io.EOF, and ErrStreamLost when the browser or the device ended capture.
+func (c *Camera) Latest() (s Sample, err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	defer catchJS(&err)
+	if idle, err := c.check(); idle {
+		return s, err
+	}
+	c.observe()
+	if !c.describe(&s) {
+		return Sample{}, nil
+	}
+	return s, nil
+}
+
+// Frame copies the newest camera frame into an owned RGBA image, cropped and
+// mirrored as Options asked. It returns nil, nil when there is no frame newer
+// than the last one it returned, and while the camera is paused. After Close
+// it returns io.EOF. When the browser or the device ended capture it returns
+// ErrStreamLost.
 func (c *Camera) Frame() (img *image.RGBA, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -642,44 +807,45 @@ func (c *Camera) Frame() (img *image.RGBA, err error) {
 
 func (c *Camera) poll() (img *image.RGBA, err error) {
 	defer catchJS(&err)
-	switch {
-	case c.closed:
-		return nil, io.EOF
-	case c.paused || c.starting:
-		return nil, nil
-	case !c.stream.Get("active").Bool():
-		return nil, ErrStreamLost
+	if idle, err := c.check(); idle {
+		return nil, err
 	}
-	if c.video.Get("readyState").Int() < 2 {
+	c.observe()
+	if c.seq == c.readSeq {
 		return nil, nil
 	}
-	t := c.video.Get("currentTime").Float()
-	if t == c.lastTime {
-		return nil, nil
-	}
+	seq := c.seq
 	if img, err = c.read(); img != nil {
-		c.lastTime = t
+		c.readSeq = seq
 	}
 	return img, err
 }
 
 // read copies the video's current picture, or returns nil before it has one.
+// One drawImage call crops, mirrors and scales it.
 func (c *Camera) read() (*image.RGBA, error) {
 	vw, vh := c.video.Get("videoWidth").Int(), c.video.Get("videoHeight").Int()
 	if vw < 1 || vh < 1 {
 		return nil, nil
 	}
-	w, h := min(c.width, vw), min(c.height, vh)
-	if int64(w)*int64(vh) > int64(h)*int64(vw) {
-		w = max(1, int(int64(vw)*int64(h)/int64(vh)))
+	crop := cropRect(vw, vh, c.aspect)
+	cw, ch := crop.Dx(), crop.Dy()
+	w, h := min(c.width, cw), min(c.height, ch)
+	if int64(w)*int64(ch) > int64(h)*int64(cw) {
+		w = max(1, int(int64(cw)*int64(h)/int64(ch)))
 	} else {
-		h = max(1, int(int64(vh)*int64(w)/int64(vw)))
+		h = max(1, int(int64(ch)*int64(w)/int64(cw)))
 	}
 	if c.canvas.Get("width").Int() != w || c.canvas.Get("height").Int() != h {
 		c.canvas.Set("width", w)
 		c.canvas.Set("height", h)
 	}
-	c.graphics.Call("drawImage", c.video, 0, 0, w, h)
+	if c.mirrored {
+		c.graphics.Call("setTransform", -1, 0, 0, 1, w, 0)
+	} else {
+		c.graphics.Call("setTransform", 1, 0, 0, 1, 0, 0)
+	}
+	c.graphics.Call("drawImage", c.video, crop.Min.X, crop.Min.Y, cw, ch, 0, 0, w, h)
 	data := c.graphics.Call("getImageData", 0, 0, w, h).Get("data")
 	img := image.NewRGBA(image.Rect(0, 0, w, h))
 	if data.Length() != len(img.Pix) || js.CopyBytesToGo(img.Pix, data) != len(img.Pix) {
@@ -691,10 +857,9 @@ func (c *Camera) read() (*image.RGBA, error) {
 // Next waits for the next frame and returns it with its time. Where the
 // browser runs a callback for each presented frame, Next reads the picture
 // inside that callback, so Image and Time describe the same frame. Elsewhere,
-// and whenever those callbacks stop arriving, it polls as Frame
-// does, reports the time of the read, and can return one picture twice.
-// While the camera is paused it waits. Close ends a waiting call with io.EOF.
-// Only one call may wait at a time.
+// and whenever those callbacks stop arriving, it polls as Frame does and
+// reports the time of the read. While the camera is paused it waits. Close
+// ends a waiting call with io.EOF. Only one call may wait at a time.
 func (c *Camera) Next(ctx context.Context) (Sample, error) {
 	if err := ctx.Err(); err != nil {
 		return Sample{}, err
@@ -709,7 +874,7 @@ func (c *Camera) Next(ctx context.Context) (Sample, error) {
 		c.waiter = wait
 	}
 	interval := stallInterval
-	if !c.paced || c.stalled {
+	if !c.live() {
 		interval = pollInterval
 		if s, err := c.pollSample(); err != nil || s.Image != nil {
 			c.waiter = nil
@@ -744,13 +909,14 @@ func (c *Camera) Next(ctx context.Context) (Sample, error) {
 			c.mu.Unlock()
 			return Sample{}, stopped
 		}
-		if c.paced && !c.stalled {
-			// The browser paused the callbacks, as it may for a hidden
-			// page, or does not run them for a detached element. Poll
-			// until one runs again.
-			c.stalled = true
-			ticker.Reset(pollInterval)
+		if c.live() {
+			c.mu.Unlock()
+			continue
 		}
+		// The browser paused the callbacks, as it may for a hidden page,
+		// or does not run them for a detached element. Poll until one
+		// runs again.
+		ticker.Reset(pollInterval)
 		s, err := c.pollSample()
 		if err != nil || s.Image != nil {
 			c.waiter = nil
@@ -764,12 +930,13 @@ func (c *Camera) Next(ctx context.Context) (Sample, error) {
 func (c *Camera) pollSample() (s Sample, err error) {
 	defer catchJS(&err)
 	if s.Image, err = c.poll(); s.Image == nil {
-		return s, err
+		return Sample{}, err
 	}
 	// The count of presented frames is unknown for a polled frame. The
 	// next callback subtracts the polled pictures from the frames it missed.
 	c.polled++
-	s.Time, s.Dropped = now(), c.dropped
+	c.describe(&s)
+	s.Time, s.Kind, s.Presented = now(), TimeDelivery, 0
 	return s, nil
 }
 
@@ -779,7 +946,6 @@ func (c *Camera) frameCallback(_ js.Value, args []js.Value) any {
 	if c.closed || !c.paced {
 		return nil
 	}
-	c.stalled = false
 	s, err := c.presentedFrame(args)
 	if c.waiter != nil && (err != nil || s.Image != nil) {
 		c.waiter <- sampled{s, err}
@@ -788,37 +954,44 @@ func (c *Camera) frameCallback(_ js.Value, args []js.Value) any {
 	return nil
 }
 
-// presentedFrame asks for the following frame, then reads this one if a Next
-// call is waiting for it.
+// presentedFrame asks for the following frame, notes this one, and reads it
+// if a Next call is waiting for it.
 func (c *Camera) presentedFrame(args []js.Value) (s Sample, err error) {
 	defer catchJS(&err)
 	c.handle = c.video.Call("requestVideoFrameCallback", c.onFrame)
-	if c.waiter == nil || c.paused || c.starting || len(args) < 2 || args[1].Type() != js.TypeObject {
+	if c.paused || c.starting || len(args) < 2 || args[1].Type() != js.TypeObject {
+		return s, nil
+	}
+	metadata := args[1]
+	c.callbackAt = time.Now()
+	c.seq++
+	c.latest = stamp{time: now()}
+	if t, ok := number(metadata.Get("captureTime")); ok {
+		c.latest.time, c.latest.kind = milliseconds(t), TimeCapture
+	} else if t, ok := number(metadata.Get("presentationTime")); ok {
+		c.latest.time, c.latest.kind = milliseconds(t), TimePresentation
+	}
+	if n, ok := number(metadata.Get("presentedFrames")); ok && n > 0 {
+		c.latest.presented = uint64(n)
+	}
+	if c.waiter == nil {
 		return s, nil
 	}
 	if !c.stream.Get("active").Bool() {
 		return s, ErrStreamLost
 	}
+	seq := c.seq
 	if s.Image, err = c.read(); s.Image == nil {
-		return s, err
+		return Sample{}, err
 	}
-	c.lastTime = c.video.Get("currentTime").Float()
-	metadata := args[1]
-	if t, ok := number(metadata.Get("captureTime")); ok {
-		s.Time, s.Kind = milliseconds(t), TimeCapture
-	} else if t, ok := number(metadata.Get("presentationTime")); ok {
-		s.Time, s.Kind = milliseconds(t), TimePresentation
-	} else {
-		s.Time = now()
-	}
-	if n, ok := number(metadata.Get("presentedFrames")); ok && n > 0 {
-		s.Presented = uint64(n)
-		if missed := s.Presented - c.presented - 1; c.presented != 0 && s.Presented > c.presented && missed > c.polled {
+	c.readSeq = seq
+	if n := c.latest.presented; n > 0 {
+		if missed := n - c.presented - 1; c.presented != 0 && n > c.presented && missed > c.polled {
 			c.dropped += missed - c.polled
 		}
 	}
-	c.presented, c.polled = s.Presented, 0
-	s.Dropped = c.dropped
+	c.presented, c.polled = c.latest.presented, 0
+	c.describe(&s)
 	return s, nil
 }
 
