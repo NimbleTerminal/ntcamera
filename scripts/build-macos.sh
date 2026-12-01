@@ -2,7 +2,6 @@
 set -eu
 
 root=$(pwd)
-confine=${NTCONFINE_DIR:-"$root/../ntconfine"}
 if [ "${1:-}" = "--picker" ]; then
     app=NTCamera
     executable=ntcamera
@@ -17,18 +16,19 @@ mkdir -p "$contents/MacOS"
 build=$(mktemp -d "$root/bin/.mac-build.XXXXXXXX")
 trap 'rm -rf "$build"' EXIT
 
-# The camera policy has to be built into the launcher as well as its policy types.
-# Use released module versions for other platforms and dependencies.
-if [ ! -d "$confine/pkg/confine" ]; then
-    echo "Set NTCONFINE_DIR to the ntconfine checkout with Policy.Camera." >&2
-    exit 1
+# The modules pin an ntconfine that has the camera policy. To build against a
+# local ntconfine checkout instead, name it in NTCONFINE_DIR.
+if [ -n "${NTCONFINE_DIR:-}" ]; then
+    if [ ! -d "$NTCONFINE_DIR/pkg/confine" ]; then
+        echo "NTCONFINE_DIR does not hold an ntconfine checkout: $NTCONFINE_DIR" >&2
+        exit 1
+    fi
+    confine=$(cd "$NTCONFINE_DIR" && pwd)
+    (cd "$build" && GOWORK=off go work init "$root" "$root/$module")
+    export GOWORK="$build/go.work"
+    go work edit "-replace=nimbleterminal.dev/ntconfine=$confine" \
+        "-replace=nimbleterminal.dev/ntconfine/pkg/confine=$confine/pkg/confine"
 fi
-confine=$(cd "$confine" && pwd)
-(cd "$build" && GOWORK=off go work init "$root" "$root/$module")
-export GOWORK="$build/go.work"
-# Resolve every requested version locally, including unpublished nested-module tags.
-go work edit "-replace=nimbleterminal.dev/ntconfine=$confine" \
-    "-replace=nimbleterminal.dev/ntconfine/pkg/confine=$confine/pkg/confine"
 xcrun swiftc -parse-as-library -O -emit-library -static \
     -module-name NTCameraCapture internal/avfoundation/Capture.swift -o "$build/libNTCameraCapture.a"
 swiftc=$(xcrun --find swiftc)

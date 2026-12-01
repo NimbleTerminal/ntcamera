@@ -12,12 +12,12 @@ For the initial release, see the [v0.1.0 changelog](CHANGELOG.md#v010-2026-11-18
 | --- | --- |
 | Linux amd64, arm64 | Pure-Go V4L2, single-planar MMAP, progressive YUYV and UYVY |
 | js/wasm | Video-only `getUserMedia`, detached video element, bounded RGBA canvas readback |
-| macOS | Development build of the Swift AVFoundation worker. Requires the sibling ntconfine camera policy. Live 640×480 capture verified with the built-in MacBook Pro camera on macOS 27.2. Distribution validation is pending. |
+| macOS | Development build of the Swift AVFoundation worker, which `task picker` and `task demo` build and sign. Live 640×480 capture verified with the built-in MacBook Pro camera on macOS 27.2. Distribution validation is pending. |
 | Windows | Future native backend. Use the browser for live capture. |
 
 ### Terminal camera picker
 
-Run `task picker` from a terminal on macOS or on Linux amd64/arm64. On macOS it builds and signs `bin/NTCamera.app` using the camera-capable ntconfine checkout in `../ntconfine` (override with `NTCONFINE_DIR`), then starts the picker in that terminal. On Linux the terminal program, capture worker, and confinement stage build into `bin/` and ship together in the Linux archive. The picker uses Kitty graphics when available and terminal glyphs elsewhere. It needs no GPU.
+Run `task picker` from a terminal on macOS or on Linux amd64/arm64. On macOS it builds and signs `bin/NTCamera.app`, then starts the picker in that terminal. On Linux the terminal program, capture worker, and confinement stage build into `bin/` and ship together in the Linux archive. The picker uses Kitty graphics when available and terminal glyphs elsewhere. It needs no GPU.
 
 ```sh
 task picker
@@ -161,7 +161,7 @@ task demo
 
 On Linux amd64 and arm64, the task also builds the capture worker and confinement stage beside Camera Lab in `bin/`. Press **C** to probe `video0` and preview its compatible mode nearest 640×480. To select another camera, run `task demo -- -device video1`. On macOS, `task demo` builds and signs `bin/CameraLab.app` and launches its terminal executable. Press **C** to request video from the default camera or pass an AVFoundation unique ID with `task demo -- -device 'DEVICE_ID'`. Windows users can try the effects on color bars in the terminal and open the browser demo for live capture.
 
-The macOS build uses Go, the Swift compiler and SDK selected by `xcrun`, and `codesign`. It uses a temporary Go workspace with the camera-capable ntconfine checkout in `../ntconfine` (override with `NTCONFINE_DIR`). Until that dependency is released, the default standalone module build still returns `ErrUnsupported` on macOS. The build script enables the `ntcamera_macos` tag in the host and links Swift only into the worker. The default signature is ad hoc for local development. Set `MACOS_SIGN_IDENTITY` to sign with a specific identity.
+The macOS build uses Go, the Swift compiler and SDK selected by `xcrun`, and `codesign`. The camera policy comes from the ntconfine commit the modules pin, which is ahead of its v0.3.0 release. Set `NTCONFINE_DIR` to build against a local ntconfine checkout instead. A plain `go build` still returns `ErrUnsupported` on macOS: the build script enables the `ntcamera_macos` tag in the host and links Swift only into the worker. The default signature is ad hoc for local development. Set `MACOS_SIGN_IDENTITY` to sign with a specific identity.
 
 ## Camera page for a phone
 
@@ -201,7 +201,7 @@ Stopping capture releases this demo’s use of the device. Revoking a remembered
 
 ## Linux device access
 
-**Linux capture works with the released ntconfine v0.2.0.** Only the host needs filesystem access to the selected `/dev/videoN`. The `Policy.Camera` option belongs to the macOS backend, where AVFoundation discovers and opens the camera inside the confined worker.
+**Linux capture needs no camera grant from ntconfine.** Only the host needs filesystem access to the selected `/dev/videoN`. The `Policy.Camera` option belongs to the macOS backend, where AVFoundation discovers and opens the camera inside the confined worker.
 
 The Linux host opens the device read/write with nonblocking I/O, close-on-exec and no symlink following. It verifies that the open descriptor refers to a video4linux character device (major 81), passes it to `StartMediaHelper` via `HelperConfig.ExtraFiles`, then closes its copy. The worker uses fd 4 for V4L2 ioctls and MMAP, converts the pixels to RGBA, and sends frames over the ntmediabox socket on fd 3. [Linux host and worker implementation](native_linux.go)
 

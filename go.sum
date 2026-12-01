@@ -1,9 +1,9 @@
 golang.org/x/sys v0.50.0 h1:dkKZEFTEKaLr1sjhs0WiKqoi8Jj5nHbS3Njmx1UoMJs=
 golang.org/x/sys v0.50.0/go.mod h1:hNLxWAXmnKAxqDtdwIYC4bM9oQPEecfsnNMuSxOs3og=
-nimbleterminal.dev/ntconfine v0.2.0 h1:0dzxECIzGetgDSsJnWNdAC6B8JgZhX3kScDDeRLYG38=
-nimbleterminal.dev/ntconfine v0.2.0/go.mod h1:gm6zp6vX0vmhMeZSPZsvyh2vqlCU5/6r+9eHBhpRtfc=
-nimbleterminal.dev/ntconfine/pkg/confine v0.2.0 h1:uL4ze06dk/MK/WT2Mzt3k/9SDYBXLlD++bvdOdSYGpE=
-nimbleterminal.dev/ntconfine/pkg/confine v0.2.0/go.mod h1:SZhYAR6sFLohqY8Uu57x3M6rzuzsMd2E9D5agF3XR20=
+nimbleterminal.dev/ntconfine v0.2.1-0.20261201184238-913c67d5c801 h1:VGZP6u/PpQDcqbTYTTGAKSX6MGZ+3BRiCpm1eSWMCx8=
+nimbleterminal.dev/ntconfine v0.2.1-0.20261201184238-913c67d5c801/go.mod h1:kjMKj77qrn5r94J5Uct7t7lye3dHAPT8yWJd3zhmLiQ=
+nimbleterminal.dev/ntconfine/pkg/confine v0.2.1-0.20261201184238-913c67d5c801 h1:A09/FhMmFqVaYes8Xc+4NV3b8z9oh+vifd5aua+ti/Y=
+nimbleterminal.dev/ntconfine/pkg/confine v0.2.1-0.20261201184238-913c67d5c801/go.mod h1:SZhYAR6sFLohqY8Uu57x3M6rzuzsMd2E9D5agF3XR20=
 nimbleterminal.dev/ntmediabox v0.2.0 h1:NTbk3DKZ+cD3fzQvEQ3qnF3ZxrlfXhY2ZV+P1tLDcag=
 nimbleterminal.dev/ntmediabox v0.2.0/go.mod h1:uW9BF/dDszKo+QtOp7n1ZX7UzBqh/HCQ3G3J19CnAs0=
 nimbleterminal.dev/ntmediabox/pkg/mediabox v0.2.0 h1:ZgVXiPkIiXZT/S9NnjgfXhrceDKNbgTLsOF6JWgWUCE=
