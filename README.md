@@ -29,6 +29,8 @@ IOS_SDK=iphonesimulator scripts/ios-go.sh test -c -tags ntcamera_avfoundation -o
 
 Set `NSCameraUsageDescription` in the containing app’s Info.plist. From the foreground app, call `ListDevices`, select an ID, and use `ListModes` to choose a supported BGRA size. Call `StartSession` with an empty `WorkerConfig`. The app requests video access on first capture and receives RGBA frames. Pause the session when the app enters the background and close it when finished.
 
+ntcamera ships as a Go module. Publishing a module version requires no Apple distribution certificate. The team publishing the iOS app links the Go and Swift libraries, supplies the camera usage description, and signs the finished app under its own Apple Developer team. See the [iOS signing guide](https://nimbleterminal.github.io/ntcamera/docs/guide/ios/#sign-and-distribute-the-app).
+
 ### Terminal camera picker
 
 Run `task picker` from a terminal on macOS or on Linux amd64/arm64. On macOS it builds and signs `bin/NTCamera.app`, then starts the picker in that terminal. On Linux the terminal program, capture worker, and confinement stage build into `bin/` and ship together in the Linux archive. The picker uses Kitty graphics when available and terminal glyphs elsewhere. It needs no GPU.

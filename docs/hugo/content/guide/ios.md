@@ -43,8 +43,16 @@ For live capture, the containing app supplies a foreground UIKit or SwiftUI life
 
 Native frames use capture coordinates. The backend applies no display rotation or selfie mirroring and exposes only the camera ID and name. Apply any portrait rotation or front-camera mirror in the preview. On iPadOS 17 and later discovery also requests external cameras.
 
+## Sign and distribute the app
+
+An ntcamera module release publishes source under a Go version tag and requires no Apple distribution certificate. The app publisher owns the bundle identifier, provisioning, and signing for the finished app, including the statically linked Go and Swift code.
+
+In Xcode, select your app target, choose your Apple Developer team under **Signing & Capabilities**, and enable automatic signing if that fits your workflow. For TestFlight or the App Store, archive the app and use **Distribute App** in Organizer to upload it to App Store Connect. A TestFlight run is an optional end-to-end check of that app’s release configuration. [Apple’s distribution guide](https://developer.apple.com/documentation/xcode/distributing-your-app-for-beta-testing-and-releases)
+
 ## Hardware verification
 
-Foreground discovery, successive RGBA frames at the selected size, pause, resume with a fresh frame, and close passed in a development-signed app on an iPhone 17 Pro Max running iOS 27.2.1 and an iPad Pro 13-inch (M5). The package includes `TestIOSDiscovery` and the opt-in `TestIOSLiveCapture`. The live test requires a signed foreground test host with camera access and `NTCAMERA_TEST_CAMERA=1`. Device installation also requires Developer Mode and a development provisioning profile covering the device.
+At commit `92ffd44`, Camera Check passed discovery, paused-session resizing, successive RGBA frames at the selected size, explicit pause and resume, and close on an iPhone 17 Pro Max running iOS 27.2.1 and an iPad Pro 13-inch (M5). Both runs used a development-signed app.
 
-Permission denial, app background and foreground transitions, and distribution signing still need hardware validation.
+On the iPhone, Camera Check also received live frames, entered the background, and reported a paused session. On returning to the foreground, it received no frames during the check before `Play`, then received a fresh frame after `Play`. The iPad run covered foreground capture. Remaining hardware checks include iPad app switching, external USB-C camera capture, and permission denial or revocation. TestFlight validation remains open.
+
+To run the live package test, launch `TestIOSLiveCapture` in a foreground test host with camera access and `NTCAMERA_TEST_CAMERA=1`. For direct development installation, enable Developer Mode on the device and use a development provisioning profile that covers it.
