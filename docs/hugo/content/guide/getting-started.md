@@ -12,6 +12,7 @@ ntcamera has two packages, and which one you import depends on where the program
 | In a browser, as Go compiled to WebAssembly | `nimbleterminal.dev/ntcamera/browser` | The browser, through `getUserMedia` |
 | On Linux amd64 or arm64 | `nimbleterminal.dev/ntcamera` | A confined worker process, through V4L2 |
 | On macOS | `nimbleterminal.dev/ntcamera` | A confined, signed worker process, through AVFoundation |
+| In a native iPhone or iPad app | `nimbleterminal.dev/ntcamera` | AVFoundation inside the app. See [iOS and iPadOS](../ios/). |
 
 Two rules hold in both:
 

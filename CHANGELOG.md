@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## Unreleased
+
+- Add native arm64 iOS capture through in-process AVFoundation. Foreground discovery, frame delivery, pause, resume, and close passed on iPhone and iPad.
+- Add `task fuzz` for V4L2 mode grids and discrete AVFoundation sizes.
+
 ## v0.1.0 (2026-12-01)
 
 First release. ntcamera's own source is MIT-licensed.

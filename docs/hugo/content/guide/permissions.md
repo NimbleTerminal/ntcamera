@@ -12,6 +12,7 @@ weight: 90
 | Browser | The browser, per site, and the operating system's privacy settings. | `browser.ErrPermissionDenied` |
 | Linux | File permissions and ACLs on `/dev/videoN`, for the user running the host. | `ntcamera.ErrPermissionDenied` from `StartSession` |
 | macOS | The Camera privacy setting, for the signed app. | A `Failed` status that matches `ntcamera.ErrPermissionDenied` |
+| iOS and iPadOS | The user grants camera access to the containing app. | A `Failed` status whose `StatusError` matches `ntcamera.ErrPermissionDenied`. |
 
 On Linux, inspect a refusal with `ls -l /dev/video0` and `getfacl /dev/video0`. Many desktops give the active login session access through an ACL.
 
@@ -28,7 +29,7 @@ To show the user whether the camera is on, read `Session.State` natively or `Cam
 
 ## What the worker can do
 
-The native worker runs under [ntconfine](https://github.com/NimbleTerminal/ntconfine). ntcamera gives it the least it needs:
+iOS capture runs within the app sandbox. On Linux and macOS the native worker runs under [ntconfine](https://github.com/NimbleTerminal/ntconfine). ntcamera gives it the least it needs:
 
 | | Linux | macOS |
 | --- | --- | --- |

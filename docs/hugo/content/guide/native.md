@@ -11,11 +11,12 @@ On Linux and macOS, your program never opens the camera's pixels itself. It star
 | --- | --- | --- |
 | Linux amd64, arm64 | V4L2, in pure Go | Progressive YUYV and UYVY |
 | macOS | AVFoundation, in a signed development build | BGRA. See [macOS](../macos/). |
+| iOS arm64 | AVFoundation inside the app | BGRA. See [iOS and iPadOS](../ios/). |
 | Windows | None yet. Use the browser. | |
 
 On any other target, the native calls return `ErrUnsupported`.
 
-## The executables
+## Linux executables
 
 A host program ships with two more executables, built for the same platform:
 
@@ -51,7 +52,7 @@ mode, ok := ntcamera.ChooseMode(devices[0].ID, ranges, image.Pt(640, 480))
 ```
 
 - `ListDevices` lists candidate cameras without opening them. A Linux camera can also expose nodes that carry only metadata; `ListModes` checks that a node can capture.
-- `ListModes` asks a short-lived confined worker which formats and sizes the camera supports. It does not start capture.
+- `ListModes` queries supported formats and sizes in a short-lived desktop worker or directly in the iOS app. It does not start capture.
 - `ChooseMode` picks the supported size nearest a target.
 
 A `Mode` is one camera and one exact capture format:
@@ -62,7 +63,7 @@ ntcamera.Mode{Device: "video0", Format: "YUYV", Width: 640, Height: 480}
 
 ## Start capturing
 
-`StartSession` starts the worker and asks it for the mode. The third argument bounds the frames it sends back; the worker scales down to fit and never enlarges.
+`StartSession` requests the selected mode. The third argument bounds the delivered frames. The backend scales down to fit and never enlarges.
 
 ```go
 session, err := ntcamera.StartSession(cfg, mode, image.Pt(320, 240), onStatus, onFrame)

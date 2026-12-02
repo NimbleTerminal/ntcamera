@@ -2,9 +2,11 @@
 
 [Try Camera Lab in your browser](https://nimbleterminal.github.io/ntcamera/) · [Guide](https://nimbleterminal.github.io/ntcamera/docs/) · [Camera page for a phone](https://nimbleterminal.github.io/ntcamera/page/) · [API](https://pkg.go.dev/nimbleterminal.dev/ntcamera) · [Browser API](https://pkg.go.dev/nimbleterminal.dev/ntcamera/browser?GOOS=js&GOARCH=wasm)
 
-`nimbleterminal.dev/ntcamera` brings live camera frames into Go applications. The shipping targets are browser, native Linux, and native macOS. Native capture runs in a confined worker and sends RGBA frames to the host. In a browser, the Go/WASM app requests access to the user’s camera and samples the video locally.
+`nimbleterminal.dev/ntcamera` brings live camera frames into Go applications. Capture targets include browsers, native Linux and macOS, and an opt-in iOS development backend. Desktop native capture runs in a confined worker and sends RGBA frames to the host. In a browser, the Go/WASM app requests access to the user’s camera and samples the video locally.
 
 For the initial release, see the [v0.1.0 changelog](CHANGELOG.md#v010-2026-12-01).
+
+The [native iOS guide](docs/hugo/content/guide/ios.md) covers app integration and hardware verification.
 
 ## Use
 
@@ -13,7 +15,19 @@ For the initial release, see the [v0.1.0 changelog](CHANGELOG.md#v010-2026-12-01
 | Linux amd64, arm64 | Pure-Go V4L2, single-planar MMAP, progressive YUYV and UYVY |
 | js/wasm | Video-only `getUserMedia`, detached video element, bounded RGBA canvas readback |
 | macOS | Development build of the Swift AVFoundation worker, which `task picker` and `task demo` build and sign. Live 640×480 capture verified with the built-in MacBook Pro camera on macOS 27.2. Distribution validation is pending. |
+| iOS arm64 | Development backend using AVFoundation inside the app. Discovery, live RGBA frames, pause, resume, and close verified on an iPhone 17 Pro Max (iOS 27.2.1) and an iPad Pro 13-inch (M5). |
 | Windows | Future native backend. Use the browser for live capture. |
+
+### Native iOS capture
+
+Build the Go part of your iOS application with cgo and the `ntcamera_avfoundation` tag. The Xcode build wrapper compiles the Swift capture bridge for iOS 16 or later and supplies its library path to Go. To link the package tests for a device or an Apple Silicon simulator, run:
+
+```sh
+scripts/ios-go.sh test -c -tags ntcamera_avfoundation -o /tmp/camera-device.test .
+IOS_SDK=iphonesimulator scripts/ios-go.sh test -c -tags ntcamera_avfoundation -o /tmp/camera-simulator.test .
+```
+
+Set `NSCameraUsageDescription` in the containing app’s Info.plist. From the foreground app, call `ListDevices`, select an ID, and use `ListModes` to choose a supported BGRA size. Call `StartSession` with an empty `WorkerConfig`. The app requests video access on first capture and receives RGBA frames. Pause the session when the app enters the background and close it when finished.
 
 ### Terminal camera picker
 

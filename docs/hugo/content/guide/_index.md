@@ -14,6 +14,7 @@ How to open a camera from Go, take its frames, and know what state it is in.
 - [Native capture](native/)
 - [Sessions, state and failures](sessions/)
 - [macOS](macos/)
+- [iOS and iPadOS](ios/)
 - [Permissions and confinement](permissions/)
 - [Programs](programs/)
 - [Limits](limits/)

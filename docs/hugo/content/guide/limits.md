@@ -23,6 +23,7 @@ What ntcamera does not do, and what has not been checked. Read this before depen
 
 - **Linux capture on real hardware under ntconfine v0.3.0.** The sandbox's refusals and the worker's startup were checked in a container, which has no camera.
 - **macOS from a distribution-signed build.** Capture and consent were checked with the development build only. See [macOS](../macos/#what-is-pending).
+- **iOS permission denial, background transitions, and distribution signing.** The [device checks](../ios/#hardware-verification) cover foreground capture in a development-signed app.
 - **A stalled camera.** A camera that stops delivering frames without reporting an error still reads as on.
 - **Android browsers**, and a phone's camera indicator after `Pause`. See [Phones](../phones/#not-yet-checked).
 
