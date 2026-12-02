@@ -31,7 +31,7 @@ type WorkerConfig struct {
 }
 
 // ErrUnsupported indicates that the requested native capture operation is unavailable.
-var ErrUnsupported = errors.New("ntcamera: confined capture unsupported on this platform")
+var ErrUnsupported = errors.New("ntcamera: native camera operation unsupported on this platform")
 
 func validDevice(device string) bool {
 	index, ok := strings.CutPrefix(device, "video")

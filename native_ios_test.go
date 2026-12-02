@@ -22,6 +22,46 @@ func TestIOSDiscovery(t *testing.T) {
 	}
 }
 
+// Exercise the local socket transport and session teardown without opening a camera.
+func TestIOSPausedSession(t *testing.T) {
+	mode := Mode{Device: "default", Format: "BGRA", Width: 640, Height: 480}
+	paused := make(chan struct{}, 1)
+	client, err := startHelper(WorkerConfig{}, mode, func(status ntmediabox.Status) {
+		if status.State == ntmediabox.Paused {
+			select {
+			case paused <- struct{}{}:
+			default:
+			}
+		}
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	req, err := mode.OpenRequest(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := initializeClient(client, image.Pt(320, 240), req); err != nil {
+		t.Fatal(err)
+	}
+	for width := 320; width < 384; width++ {
+		if err := client.Resize(width, 240); err != nil {
+			t.Fatal(err)
+		}
+	}
+	select {
+	case <-paused:
+	case <-client.Dead():
+		t.Fatalf("connection ended: %v", client.Err())
+	case <-time.After(5 * time.Second):
+		t.Fatal("no paused status")
+	}
+	if err := client.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // Set NTCAMERA_TEST_CAMERA=1 in a foreground app with NSCameraUsageDescription.
 func TestIOSLiveCapture(t *testing.T) {
 	if os.Getenv("NTCAMERA_TEST_CAMERA") != "1" {

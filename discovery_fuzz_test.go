@@ -9,14 +9,19 @@ import (
 
 // Compare ChooseMode against an exhaustive search over small, valid mode grids.
 func FuzzChooseMode(f *testing.F) {
-	f.Add(uint8(0), uint8(2), uint8(4), uint8(3), 5, 7)
-	f.Add(uint8(3), uint8(0), uint8(0), uint8(0), 1, 1)
-	f.Fuzz(func(t *testing.T, xStep, yStep, columns, rows uint8, x, y int) {
+	f.Add(uint16(0), uint16(0), uint8(0), uint8(2), uint8(4), uint8(3), 5, 7)
+	f.Add(uint16(2047), uint16(4095), uint8(3), uint8(0), uint8(0), uint8(0), 1, 1)
+	f.Fuzz(func(t *testing.T, xOrigin, yOrigin uint16, xStep, yStep, columns, rows uint8, x, y int) {
 		step := image.Pt(2*(1+int(xStep%8)), 1+int(yStep%8))
-		lo := image.Pt(2, 1)
-		hi := lo.Add(image.Pt(int(columns%16)*step.X, int(rows%16)*step.Y))
+		const limit = ntmediabox.MaxFrameSide
+		lo := image.Pt(2*(1+int(xOrigin)%(limit/2)), 1+int(yOrigin)%limit)
+		hi := lo.Add(image.Pt(min(int(columns%16), (limit-lo.X)/step.X)*step.X, min(int(rows%16), (limit-lo.Y)/step.Y)*step.Y))
 		r := ModeRange{Format: "YUYV", Min: lo, Max: hi, Step: step}
-		got, ok := ChooseMode("video0", []ModeRange{r}, image.Pt(x, y))
+		tie := r
+		tie.Format = "UYVY"
+		invalid := r
+		invalid.Step.X = 0
+		got, ok := ChooseMode("video0", []ModeRange{invalid, r, tie}, image.Pt(x, y))
 		if x < 1 || y < 1 {
 			if ok {
 				t.Fatalf("selected %+v for nonpositive target (%d,%d)", got, x, y)
@@ -27,7 +32,7 @@ func FuzzChooseMode(f *testing.F) {
 			t.Fatalf("selected %+v (ok=%v) outside mode grid %+v", got, ok, r)
 		}
 		// Clamping to the grid bounds preserves nearest points and avoids overflow.
-		x, y = min(x, hi.X), min(y, hi.Y)
+		x, y = max(lo.X, min(x, hi.X)), max(lo.Y, min(y, hi.Y))
 		distance := func(w, h int) int { return (w-x)*(w-x) + (h-y)*(h-y) }
 		for w := lo.X; w <= hi.X; w += step.X {
 			for h := lo.Y; h <= hi.Y; h += step.Y {

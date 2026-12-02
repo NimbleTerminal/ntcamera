@@ -6,7 +6,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net"
+	"os"
+
+	"golang.org/x/sys/unix"
 
 	"nimbleterminal.dev/ntmediabox"
 )
@@ -15,7 +17,20 @@ func startHelper(_ WorkerConfig, mode Mode, onStatus func(ntmediabox.Status), on
 	if mode.Format != "BGRA" {
 		return nil, errors.New("ntcamera: iOS capture requires BGRA")
 	}
-	host, backend := net.Pipe()
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM, 0)
+	if err != nil {
+		return nil, err
+	}
+	// Nonblocking descriptors let Go interrupt a pending read/write on close.
+	for _, fd := range fds {
+		if err := unix.SetNonblock(fd, true); err != nil {
+			unix.Close(fds[0])
+			unix.Close(fds[1])
+			return nil, err
+		}
+	}
+	host := os.NewFile(uintptr(fds[0]), "camera-client")
+	backend := os.NewFile(uintptr(fds[1]), "camera-capture")
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

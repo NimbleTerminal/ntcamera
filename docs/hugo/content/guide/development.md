@@ -33,9 +33,9 @@ The submodule is the guide's theme. Without it everything but the guide builds.
 
 | Command | What it runs |
 | --- | --- |
-| `task ci` | Formatting, vet, every test, and builds for Linux, macOS, Windows and the browser |
+| `task ci` | Formatting, vet, every test, and portable builds. macOS hosts also link the iOS device and simulator tests |
 | `task test` | The native tests with the race detector |
-| `task fuzz FUZZTIME=30s` | Exercise each native mode-selection fuzz target for 30 seconds, without a camera |
+| `task fuzz FUZZTIME=30s` | Exercise mode selection and V4L2 driver-grid clipping for 30 seconds, without a camera |
 | `task test-wasm` | The browser tests, under Node with a mock browser |
 | `task test-linux-camera MODE=video0.YUYV.640x480` | Two frames from a real Linux camera through the confined worker |
 | `task test-macos-worker` | The signed macOS worker under the sandbox, with capture paused |

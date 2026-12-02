@@ -171,6 +171,7 @@ tasks:
     cmds:
       - for: [FuzzChooseMode, FuzzChooseAVFoundationMode]
         cmd: go test -mod=readonly -run '^$' -fuzz '^{{.ITEM}}$' -fuzztime '{{.FUZZTIME}}' .
+      - go test -mod=readonly -run '^$' -fuzz '^FuzzCaptureRange$' -fuzztime '{{.FUZZTIME}}' ./internal/v4l2
 
   test-wasm:
     desc: Run browser tests with Go's Node WASM runner
@@ -192,6 +193,10 @@ tasks:
       - task: test
       - task: test-wasm
       - GOOS=js GOARCH=wasm go vet ./browser ./examples/camerapage
+      - CGO_ENABLED=0 GOOS=ios GOARCH=arm64 go build -mod=readonly .
+      - for: [iphoneos, iphonesimulator]
+        platforms: [darwin]
+        cmd: mkdir -p bin && IOS_SDK={{.ITEM}} scripts/ios-go.sh test -c -tags ntcamera_avfoundation -o bin/camera-{{.ITEM}}.test .
       - task: picker-check
       - task: demo-check
       - task: build

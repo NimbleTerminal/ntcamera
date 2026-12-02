@@ -111,7 +111,7 @@ private final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
 
 @_cdecl("ntcam_create")
 public func create(_ id: UnsafePointer<CChar>) -> UnsafeMutableRawPointer {
-    Unmanaged.passRetained(Camera(String(cString: id))).toOpaque()
+    autoreleasepool { Unmanaged.passRetained(Camera(String(cString: id))).toOpaque() }
 }
 
 private func camera(_ pointer: UnsafeMutableRawPointer) -> Camera {
@@ -130,42 +130,55 @@ public func stop(_ ptr: UnsafeMutableRawPointer) {
 
 @_cdecl("ntcam_destroy")
 public func destroy(_ ptr: UnsafeMutableRawPointer) {
-    Unmanaged<Camera>.fromOpaque(ptr).release()
+    autoreleasepool { Unmanaged<Camera>.fromOpaque(ptr).release() }
 }
 
 // The retained buffer and read lock live only through one Go sampling operation.
 @_cdecl("ntcam_take")
 public func take(_ ptr: UnsafeMutableRawPointer, _ width: Int32, _ height: Int32,
                  _ base: UnsafeMutablePointer<UnsafeRawPointer?>, _ stride: UnsafeMutablePointer<Int>) -> UnsafeMutableRawPointer? {
-    let device = camera(ptr)
-    guard let image = device.take() else { return nil }
-    guard CVPixelBufferGetPixelFormatType(image) == kCVPixelFormatType_32BGRA,
-          CVPixelBufferGetWidth(image) == Int(width), CVPixelBufferGetHeight(image) == Int(height),
-          CVPixelBufferLockBaseAddress(image, .readOnly) == kCVReturnSuccess else {
-        stride.pointee = -1
-        return nil
+    autoreleasepool {
+        let device = camera(ptr)
+        guard let image = device.take() else { return nil }
+        guard CVPixelBufferGetPixelFormatType(image) == kCVPixelFormatType_32BGRA,
+              CVPixelBufferGetWidth(image) == Int(width), CVPixelBufferGetHeight(image) == Int(height),
+              CVPixelBufferLockBaseAddress(image, .readOnly) == kCVReturnSuccess else {
+            stride.pointee = -1
+            return nil
+        }
+        let row = CVPixelBufferGetBytesPerRow(image)
+        guard let data = CVPixelBufferGetBaseAddress(image), row >= Int(width) * 4,
+              row <= CVPixelBufferGetDataSize(image) / Int(height) else {
+            CVPixelBufferUnlockBaseAddress(image, .readOnly)
+            stride.pointee = -1
+            return nil
+        }
+        base.pointee = UnsafeRawPointer(data)
+        stride.pointee = row
+        return Unmanaged.passRetained(image).toOpaque()
     }
-    let row = CVPixelBufferGetBytesPerRow(image)
-    guard let data = CVPixelBufferGetBaseAddress(image), row >= Int(width) * 4,
-          row <= CVPixelBufferGetDataSize(image) / Int(height) else {
-        CVPixelBufferUnlockBaseAddress(image, .readOnly)
-        stride.pointee = -1
-        return nil
-    }
-    base.pointee = UnsafeRawPointer(data)
-    stride.pointee = row
-    return Unmanaged.passRetained(image).toOpaque()
 }
 
 @_cdecl("ntcam_running")
 public func running(_ ptr: UnsafeMutableRawPointer) -> Int32 {
-    camera(ptr).session?.isRunning == true ? 1 : 0
+    autoreleasepool {
+        guard let session = camera(ptr).session else { return 0 }
+#if os(iOS)
+        // A temporary interruption can suspend frames until the app resumes.
+        if !session.isRunning { return session.isInterrupted ? 1 : 0 }
+        return 1
+#else
+        return session.isRunning ? 1 : 0
+#endif
+    }
 }
 
 @_cdecl("ntcam_return")
 public func returnBuffer(_ ptr: UnsafeMutableRawPointer) {
-    let image = Unmanaged<CVPixelBuffer>.fromOpaque(ptr).takeRetainedValue()
-    CVPixelBufferUnlockBaseAddress(image, .readOnly)
+    autoreleasepool {
+        let image = Unmanaged<CVPixelBuffer>.fromOpaque(ptr).takeRetainedValue()
+        CVPixelBufferUnlockBaseAddress(image, .readOnly)
+    }
 }
 
 // A nil selector lists devices. A supplied selector lists its unique sizes.
@@ -194,6 +207,7 @@ public func discover(_ selector: UnsafePointer<CChar>?) -> UnsafeMutablePointer<
             var types: [AVCaptureDevice.DeviceType] = [.builtInWideAngleCamera]
 #if os(iOS)
             types += [.builtInUltraWideCamera, .builtInTelephotoCamera, .builtInTrueDepthCamera]
+            if #available(iOS 17.0, *) { types.append(.external) }
 #else
             if #available(macOS 14.0, *) {
                 types += [.external, .continuityCamera]

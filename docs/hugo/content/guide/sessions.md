@@ -40,7 +40,7 @@ Each request starts a new generation. Frames and statuses carry `Gen`, so discar
 | --- | --- |
 | `Playing` | The camera is capturing. |
 | `Paused`, `Idle` | The camera is off. |
-| `Loading` | A request is in flight, or macOS is waiting for the user to answer the permission prompt. |
+| `Loading` | A request is in flight, or AVFoundation is waiting for the user to answer the permission prompt. |
 | `Failed` | Capture failed. `session.Failure()` says why. |
 
 `State` reads `Loading` from each new request until the worker answers, because the camera may be on in between. An indicator that treats `Loading` as possibly on is never wrong in the unsafe direction.
@@ -52,7 +52,7 @@ Each request starts a new generation. Frames and statuses carry `Gen`, so discar
 | Error | When |
 | --- | --- |
 | `ErrPermissionDenied` | The operating system refused the camera. On Linux this comes back from `StartSession` directly, because the host opens the device. |
-| `ErrPermissionTimeout` | The user did not answer the macOS permission prompt in time. |
+| `ErrPermissionTimeout` | The user did not answer the macOS or iOS permission prompt within one minute. |
 | `ErrDeviceUnavailable` | The camera is missing, busy, or was unplugged. |
 
 ```go

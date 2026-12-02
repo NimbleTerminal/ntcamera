@@ -6,7 +6,7 @@
 
 For the initial release, see the [v0.1.0 changelog](CHANGELOG.md#v010-2026-12-01).
 
-The [native iOS guide](docs/hugo/content/guide/ios.md) covers app integration and hardware verification.
+The [native iOS guide](https://nimbleterminal.github.io/ntcamera/docs/guide/ios/) covers app integration and hardware verification.
 
 ## Use
 
@@ -81,7 +81,7 @@ func firstFrame(ctx context.Context) (*image.RGBA, error) {
 
 For a device-bound session, use `StartSession(cfg, mode, image.Pt(320, 180), onStatus, onFrame)`. The output box applies to the first frame and survives mode changes. An empty point uses capture size. Call `session.Reconfigure("UYVY", 1280, 720)` to change acquisition on the same device. Invalid dimensions or formats return locally and keep the current stream running. A driver rejection stops capture and reports `Failed` asynchronously. Submit a known working mode to recover. Filter callbacks by `session.Gen()` when changing modes. `Reconfigure` never turns the camera on. After `Pause` or `Stop` the new mode loads paused and `Play` starts it.
 
-`session.State()` returns what the worker last reported, for a camera indicator: `Playing` while capturing, `Paused` or `Idle` while off, `Loading` while macOS waits for permission, and `Failed`. It reads `Loading` from each new request until the worker answers, because the camera may be live in between. `session.Failure()`, or `ntcamera.StatusError(status)` inside the status callback, gives the reason as an error. Test it with `errors.Is` against `ErrPermissionDenied`, `ErrPermissionTimeout`, and `ErrDeviceUnavailable`. On Linux a denied device open returns `ErrPermissionDenied` from `StartSession` directly.
+`session.State()` returns what the worker last reported, for a camera indicator: `Playing` while capturing, `Paused` or `Idle` while off, `Loading` while AVFoundation waits for permission, and `Failed`. It reads `Loading` from each new request until the worker answers, because the camera may be live in between. `session.Failure()`, or `ntcamera.StatusError(status)` inside the status callback, gives the reason as an error. Test it with `errors.Is` against `ErrPermissionDenied`, `ErrPermissionTimeout`, and `ErrDeviceUnavailable`. On Linux a denied device open returns `ErrPermissionDenied` from `StartSession` directly.
 
 ### Browser capture
 
@@ -207,6 +207,7 @@ Then open `https://NAME:8443/` on the phone. To run it as a home-screen app, use
 | --- | --- | --- |
 | Browser | The browser checks the origin’s camera permission and applicable OS privacy settings. Use HTTPS or localhost. For a cross-origin iframe, the embedding site must delegate camera access through its Permissions Policy and iframe `allow="camera"`. | Requests video only when **Enable camera** is selected. Stop or hide the page to release the tracks. After denial, the user can change the site permission and retry. A remembered grant may skip the prompt. |
 | Native Linux | The OS checks the host process’s read/write access to the selected device node, including its mode and ACL. On many desktops the active login session receives an ACL. | Opens one authorized device on demand and passes its descriptor to the confined helper. Closing the client releases the worker and device. On denial, inspect `ls -l /dev/video0` and `getfacl /dev/video0` for the user running the host. |
+| Native iOS | The user grants video access to the app named in the system prompt. Include `NSCameraUsageDescription` in Info.plist. | First capture requests consent and reports `Loading` while waiting. |
 | Native macOS | macOS checks the camera entitlement and the user’s Camera privacy grant. The bundle includes a usage description. | The worker asks AVFoundation for video authorization on first capture. Pending consent reports `Loading`. Pause or stop cancels pending acquisition, so a later grant only takes effect on a subsequent play or open. Pause or stop releases the capture session. Verify which app macOS attributes the request to when testing from a terminal. |
 
 The picker and Camera Lab draw the camera picture to the terminal. Over SSH or in a shared terminal session, the picture goes wherever that terminal is displayed.
@@ -235,6 +236,7 @@ Moving the device open into the Linux worker would require a new ntconfine polic
 ## Native backends
 
 - **macOS.** The signed Go worker links Swift AVFoundation and serves the existing ntmediabox protocol on fd 3. Its capture delegate retains one latest BGRA sample, and the worker checks dimensions and row stride before returning RGBA. The `Camera` policy in ntconfine permits camera and privacy service lookups, the power-management connection CoreMediaIO needs for discovery, and IOSurface access for the sample buffers. The user's OS grant can cover multiple cameras. The worker pins the selected ID for the session, including across pause and resume. Validate capture and consent from the distribution-signed build before releasing native macOS support. [AVFoundation capture setup](https://developer.apple.com/documentation/avfoundation/capture-setup)
+- **iOS.** The Swift capture session runs inside the app. A local socket pair carries commands and bounded RGBA frames.
 - **Windows.** Initialize COM and Media Foundation in the worker, select an authorized video device by symbolic link and use an asynchronous Source Reader. Copy a bounded sample respecting stride and media-type changes. The same decoder interface can then publish RGBA. The released ntconfine Windows launcher has pipe transport and lacks OS policy enforcement. A confined native backend depends on Windows confinement support. [Microsoft capture guide](https://learn.microsoft.com/en-us/windows/win32/medfound/audio-video-capture-in-media-foundation)
 
 Two protocol questions remain for broader device support. Should ntmediabox define typed capture options and report the negotiated mode and device ID? Should frames include acquisition timestamps or configurable pacing for cameras above 30 Hz? The existing `Seq` reports delivery order and `Gen` identifies a command generation. Neither measures the sensor's capture time.
