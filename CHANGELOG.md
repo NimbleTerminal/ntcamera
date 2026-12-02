@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-- Add native arm64 iOS capture through in-process AVFoundation. Foreground discovery, frame delivery, pause, resume, and close passed on iPhone and iPad.
-- Add `task fuzz` for V4L2 mode grids and discrete AVFoundation sizes.
+- Add native arm64 iOS capture through in-process AVFoundation. Foreground discovery, frame delivery, explicit pause and resume, and close passed on iPhone and iPad. The iPhone also resumed capture after an app switch and explicit play.
+- Add `task fuzz` for mode selection on V4L2 grids, discrete AVFoundation sizes, and clipping V4L2 driver ranges to supported dimensions.
 
 ## v0.1.0 (2026-12-01)
 

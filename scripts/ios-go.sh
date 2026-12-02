@@ -21,5 +21,6 @@ export CGO_LDFLAGS="\"-L$build\" \"-L$swiftlib\" ${CGO_LDFLAGS:-}"
 go "$@"
 # A c-archive leaves Swift symbols for the containing app's final link.
 if [ -n "${IOS_BRIDGE_OUT:-}" ]; then
+    mkdir -p "$(dirname "$IOS_BRIDGE_OUT")"
     cp "$build/libNTCameraCapture.a" "$IOS_BRIDGE_OUT"
 fi

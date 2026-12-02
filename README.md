@@ -15,7 +15,7 @@ The [native iOS guide](https://nimbleterminal.github.io/ntcamera/docs/guide/ios/
 | Linux amd64, arm64 | Pure-Go V4L2, single-planar MMAP, progressive YUYV and UYVY |
 | js/wasm | Video-only `getUserMedia`, detached video element, bounded RGBA canvas readback |
 | macOS | Development build of the Swift AVFoundation worker, which `task picker` and `task demo` build and sign. Live 640×480 capture verified with the built-in MacBook Pro camera on macOS 27.2. Distribution validation is pending. |
-| iOS arm64 | Development backend using AVFoundation inside the app. Discovery, live RGBA frames, pause, resume, and close verified on an iPhone 17 Pro Max (iOS 27.2.1) and an iPad Pro 13-inch (M5). |
+| iOS arm64 | Development backend using AVFoundation inside the app. Discovery, live RGBA frames, explicit pause and resume, and close verified on an iPhone 17 Pro Max (iOS 27.2.1) and an iPad Pro 13-inch (M5). The iPhone also passed background and foreground recovery. |
 | Windows | Future native backend. Use the browser for live capture. |
 
 ### Native iOS capture

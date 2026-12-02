@@ -9,22 +9,24 @@ An arm64 iPhone or iPad app can use the native Go session API to receive RGBA fr
 
 ## Build the Go component
 
-From a checkout containing the iOS backend, use a Mac with Xcode and the iPhoneOS SDK. The build wrapper targets iOS 16 or later, compiles the Swift capture bridge, and supplies the cgo compiler and linker settings. These commands link the package tests for a device and an Apple Silicon simulator:
+Use a Mac with Xcode and the iPhoneOS SDK. From an app module that requires a version of ntcamera containing the iOS backend, locate the wrapper in the selected module and run it with `sh`. The build wrapper targets iOS 16 or later, compiles the Swift capture bridge, and supplies the cgo compiler and linker settings. These commands link the package tests for a device and an Apple Silicon simulator:
 
 ```sh
-scripts/ios-go.sh test -c -tags ntcamera_avfoundation -o /tmp/camera-device.test .
-IOS_SDK=iphonesimulator scripts/ios-go.sh test -c -tags ntcamera_avfoundation -o /tmp/camera-simulator.test .
+go mod download nimbleterminal.dev/ntcamera
+ntcamera_dir=$(go list -m -f '{{.Dir}}' nimbleterminal.dev/ntcamera)
+sh "$ntcamera_dir/scripts/ios-go.sh" test -c -tags ntcamera_avfoundation -o /tmp/camera-device.test nimbleterminal.dev/ntcamera
+IOS_SDK=iphonesimulator sh "$ntcamera_dir/scripts/ios-go.sh" test -c -tags ntcamera_avfoundation -o /tmp/camera-simulator.test nimbleterminal.dev/ntcamera
 ```
 
 For a UIKit or SwiftUI host that embeds a Go `main` package as a C archive, keep the Swift bridge alongside the Go archive. Run the wrapper from your app module, substituting the path to your exported Go package:
 
 ```sh
 mkdir -p build/iphoneos
-IOS_BRIDGE_OUT=build/iphoneos/libNTCameraCapture.a /path/to/ntcamera/scripts/ios-go.sh build \
+IOS_BRIDGE_OUT=build/iphoneos/libNTCameraCapture.a sh "$ntcamera_dir/scripts/ios-go.sh" build \
     -buildmode=c-archive -tags ntcamera_avfoundation -o build/iphoneos/libapp.a ./cmd/app
 ```
 
-Add **both** archives to the Xcode target’s link phase. Import the generated `libapp.h` for your Go entry points. Link AVFoundation, CoreMedia, CoreVideo and Foundation, and include `libresolv` for the Go networking dependency. Build with the Swift runtime available at final link. For the simulator, use `IOS_SDK=iphonesimulator` and a separate output directory for both archives and the header.
+Add **both** archives to the Xcode target’s link phase. Import the generated `libapp.h` for your Go entry points. Link AVFoundation, CoreMedia, CoreVideo and Foundation. If the app or another dependency uses Go’s native DNS resolver, also link `libresolv`. Build with the Swift runtime available at final link. For the simulator, use `IOS_SDK=iphonesimulator` and a separate output directory for both archives and the header.
 
 For live capture, the containing app supplies a foreground UIKit or SwiftUI lifecycle and a camera usage description in its Info.plist. Use a description that explains the feature, for example:
 
@@ -46,6 +48,8 @@ Native frames use capture coordinates. The backend applies no display rotation o
 ## Sign and distribute the app
 
 An ntcamera module release publishes source under a Go version tag and requires no Apple distribution certificate. The app publisher owns the bundle identifier, provisioning, and signing for the finished app, including the statically linked Go and Swift code.
+
+Before distributing an app that embeds the native stack, review the dependency licenses, including the ntmediabox linking exception and commercial licensing option. [Permissions and confinement — Licenses](../permissions/#licenses)
 
 In Xcode, select your app target, choose your Apple Developer team under **Signing & Capabilities**, and enable automatic signing if that fits your workflow. For TestFlight or the App Store, archive the app and use **Distribute App** in Organizer to upload it to App Store Connect. A TestFlight run is an optional end-to-end check of that app’s release configuration. [Apple’s distribution guide](https://developer.apple.com/documentation/xcode/distributing-your-app-for-beta-testing-and-releases)
 

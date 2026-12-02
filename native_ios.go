@@ -23,7 +23,12 @@ func startHelper(_ WorkerConfig, mode Mode, onStatus func(ntmediabox.Status), on
 	}
 	// Nonblocking descriptors let Go interrupt a pending read/write on close.
 	for _, fd := range fds {
-		if err := unix.SetNonblock(fd, true); err != nil {
+		err = unix.SetNonblock(fd, true)
+		if err == nil {
+			// A peer close during a write should report EPIPE without signaling the app.
+			err = unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_NOSIGPIPE, 1)
+		}
+		if err != nil {
 			unix.Close(fds[0])
 			unix.Close(fds[1])
 			return nil, err
