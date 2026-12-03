@@ -59,4 +59,14 @@ At commit `92ffd44`, Camera Check passed discovery, paused-session resizing, suc
 
 On the iPhone, Camera Check also received live frames, entered the background, and reported a paused session. On returning to the foreground, it received no frames during the check before `Play`, then received a fresh frame after `Play`. The iPad run covered foreground capture. Remaining hardware checks include iPad app switching, external USB-C camera capture, and permission denial or revocation. TestFlight validation remains open.
 
-To run the live package test, launch `TestIOSLiveCapture` in a foreground test host with camera access and `NTCAMERA_TEST_CAMERA=1`. For direct development installation, enable Developer Mode on the device and use a development provisioning profile that covers it.
+### Run Camera Check on a device
+
+From the repository root on a Mac with Go and Xcode, connect and unlock a paired device with Developer Mode enabled. Use an Apple Development signing identity from your keychain and a matching development provisioning profile that covers the device and bundle ID.
+
+```sh
+go run ./cmd/ioscheck --device "My iPhone" --profile "/path/to/CameraCheck.mobileprovision"
+```
+
+The runner installs a test app, requests camera access, runs the iOS package checks, and prints the device’s result and test log. Add `--app-switch` to exercise background recovery. When prompted, swipe Home, wait three seconds, and reopen Camera Check. The result stays on screen after the camera closes. Use `--identity` if you have multiple signing identities, or `--bundle-id` for a team-specific identifier allowed by the profile.
+
+To use your own foreground test host, run `TestIOSLiveCapture` with camera access and `NTCAMERA_TEST_CAMERA=1`.

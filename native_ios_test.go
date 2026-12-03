@@ -69,6 +69,11 @@ func TestIOSLiveCapture(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
+	checkIOSCapture(t, ctx, nil, nil)
+}
+
+func checkIOSCapture(t *testing.T, ctx context.Context, beforePause, afterPause func()) {
+	t.Helper()
 	ranges, err := ListModes(ctx, WorkerConfig{}, "default")
 	if err != nil {
 		t.Fatal(err)
@@ -122,6 +127,9 @@ func TestIOSLiveCapture(t *testing.T) {
 	if second.Seq <= first.Seq {
 		t.Fatal("frame sequence did not advance")
 	}
+	if beforePause != nil {
+		beforePause()
+	}
 	if err := s.Pause(); err != nil {
 		t.Fatal(err)
 	}
@@ -135,6 +143,16 @@ func TestIOSLiveCapture(t *testing.T) {
 	select {
 	case <-frames:
 	default:
+	}
+	if afterPause != nil {
+		afterPause()
+		select {
+		case <-frames:
+			t.Fatal("received a frame before Play")
+		case err := <-failures:
+			t.Fatal(err)
+		case <-time.After(500 * time.Millisecond):
+		}
 	}
 	if err := s.Play(); err != nil {
 		t.Fatal(err)
