@@ -11,9 +11,9 @@ A `Session` controls one native camera for its lifetime. To use a different came
 
 | Call | Effect |
 | --- | --- |
-| `session.Pause()` | Stops capture and frees the capture buffers. The mode is kept. |
+| `session.Pause()` | Stops capture and frees the capture buffers. The mode is kept. Once `Paused` is reported, the camera is off. |
 | `session.Play()` | Starts capture again. |
-| `session.Stop()` | Unloads the mode. The worker keeps its camera for another request. |
+| `session.Stop()` | Unloads the mode. The worker keeps its camera for another request. Once `Idle` is reported, the camera is off. |
 | `session.Resize(w, h)` | Changes the bounds on delivered frames. |
 | `session.Reconfigure(format, w, h)` | Selects another capture mode on the same camera. |
 | `session.Close()` | Ends the worker and releases the camera. |

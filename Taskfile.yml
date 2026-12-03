@@ -69,6 +69,12 @@ tasks:
       - task: demo-linux-helpers
       - go test -mod=readonly -run '^TestConfinedCamera$' -count=1 -v .
 
+  test-ios-simulator:
+    desc: Run the iOS checks in a new iPad Simulator, which has no camera, once per camera permission, then delete it
+    platforms: [darwin]
+    cmds:
+      - go run -mod=readonly ./cmd/ioscheck --simulator {{.CLI_ARGS}}
+
   demo-check:
     desc: Check the native and browser Camera Lab builds
     dir: examples/cameralab

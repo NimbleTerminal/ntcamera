@@ -75,6 +75,50 @@ The table follows Apple's image orientations for the back and front cameras, bef
 
 On a 1080p frame, turning costs nothing measurable over the plain conversion on an M-series Mac, about 4 ms either way. Mirroring is a second pass over the delivered frame on the host.
 
+## Pause, stop and the camera indicator
+
+`Pause`, `Stop` and `Close` stop the AVFoundation capture session before the session reports it. The app's capture code handles each command in turn. It removes its frame callback and calls `AVCaptureSession.stopRunning`, which returns once the session has stopped. Then it drains the frames in flight and drops the session. Only after that does the next status, within a thirtieth of a second, report `Paused` for `Pause` or `Idle` for `Stop`. `Close` returns after the capture code has finished. So when the status callback sees `Paused` or `Idle` for the current `Gen`, or `session.State()` reads it, the capture session is not running.
+
+iOS draws the camera indicator itself and turns it off a moment after the session stops. How long `stopRunning` takes and how soon the indicator goes out have not been measured on a device. `TestIOSStopsCapture` in Camera Check measures the first and asks the person to watch the second. See [Run Camera Check on a device](#run-camera-check-on-a-device).
+
+## App switching and multitasking
+
+iOS can take the camera from a session without the app asking. This happens when the app goes to the background, when another app uses the camera, and on an iPad when another app shares the screen in Split View, Slide Over or Stage Manager. AVFoundation calls this an interruption. Reading the code, a program sees this:
+
+| What happens | What the session reports |
+| --- | --- |
+| iOS interrupts the session | `Playing`, with no frames. No status change and no failure. |
+| The interruption ends | Frames return by themselves, without `Play`. |
+| The program called `Pause` meanwhile | `Paused`. Frames return only after `Play`. |
+| The session stops with an error instead | `Failed`, matching `ErrDeviceUnavailable`, with the text `the capture session stopped`. `Reconfigure` with the mode starts it again. |
+
+An interrupted session cannot yet be told apart from a camera that stopped sending frames. Watch for frames arriving if that matters. ntcamera does not turn on `AVCaptureSession.isMultitaskingCameraAccessEnabled`, so an iPad app beside another app loses the camera as described.
+
+Checked on a device: on an iPhone the app paused when it went to the background, and frames stayed paused until `Play`. Not checked: an iPad's app switching, and Split View, Slide Over and Stage Manager. `--multitask` in Camera Check logs what a program sees through them.
+
+## In the Simulator
+
+The iOS Simulator has no camera. Capture there gives these results, so a program can fall back to a stand-in picture and its tests can run without a device:
+
+| Call | Result in the Simulator |
+| --- | --- |
+| `ListDevices()` | An empty list and no error. `FindDevice` finds nothing. |
+| `ListModes(ctx, cfg, "default")` | An error matching `ErrDeviceUnavailable`. |
+| `CameraPermission()` | The app's permission. `xcrun simctl privacy DEVICE grant camera BUNDLE_ID` sets it, and `revoke` and `reset` likewise, though `simctl help privacy` does not list `camera`. |
+| `RequestPermission(ctx)` | The answer at once if there is one. If not, the system prompt, as on a device. |
+| `StartSession` | A `Failed` status matching `ErrDeviceUnavailable`, in about 35 ms. No permission prompt and no frame. |
+
+Capture looks for the camera before it asks for permission, so a system without one fails at once whatever the permission is. A program can test for that without knowing it is in the Simulator:
+
+```go
+devices, err := ntcamera.ListDevices()
+if err == nil && len(devices) == 0 {
+	// No camera here: show a stand-in picture.
+}
+```
+
+`task test-ios-simulator` checks all of this. It creates an iPad Simulator, installs Camera Check, runs the package tests inside it once with the camera permission not asked, denied and granted (set with `xcrun simctl privacy`), and once more to see `RequestPermission` give up on an unanswered prompt, then deletes the Simulator. It needs no device and no signing identity. Measured with Xcode 27.2 and the iOS 27.2 runtime on an iPad Pro 13-inch (M5) Simulator: every result in the table above, and the interface orientation read as portrait.
+
 ## Sign and distribute the app
 
 An ntcamera module release publishes source under a Go version tag and requires no Apple distribution certificate. The app publisher owns the bundle identifier, provisioning, and signing for the finished app, including the statically linked Go and Swift code.
@@ -87,7 +131,9 @@ In Xcode, select your app target, choose your Apple Developer team under **Signi
 
 At commit `92ffd44`, Camera Check passed discovery, paused-session resizing, successive RGBA frames at the selected size, explicit pause and resume, and close on an iPhone 17 Pro Max running iOS 27.2.1 and an iPad Pro 13-inch (M5). Both runs used a development-signed app.
 
-On the iPhone, Camera Check also received live frames, entered the background, and reported a paused session. On returning to the foreground, it received no frames during the check before `Play`, then received a fresh frame after `Play`. The iPad run covered foreground capture. Remaining hardware checks include iPad app switching, external USB-C camera capture, and permission denial or revocation. TestFlight validation remains open.
+On the iPhone, Camera Check also received live frames, entered the background, and reported a paused session. On returning to the foreground, it received no frames during the check before `Play`, then received a fresh frame after `Play`. The iPad run covered foreground capture. Remaining hardware checks include iPad app switching and multitasking, upright frames and the front camera's mirror, how long a pause takes to turn the camera off, external USB-C camera capture, and permission denial or revocation on a device. TestFlight validation remains open.
+
+Checked in the Simulator only, with Xcode 27.2 and the iOS 27.2 runtime on an iPad Pro 13-inch (M5) Simulator, ad hoc signed: an empty camera list, the permission read as not asked, denied and granted, `RequestPermission` giving up on an unanswered prompt, and capture failing at once with `ErrDeviceUnavailable`. See [In the Simulator](#in-the-simulator).
 
 ### Run Camera Check on a device
 
@@ -97,6 +143,18 @@ From the repository root on a Mac with Go and Xcode, connect and unlock a paired
 go run ./cmd/ioscheck --device "My iPhone" --profile "/path/to/CameraCheck.mobileprovision"
 ```
 
-The runner installs a test app, requests camera access, runs the iOS package checks, and prints the device’s result and test log. Add `--app-switch` to exercise background recovery. When prompted, swipe Home, wait three seconds, and reopen Camera Check. The result stays on screen after the camera closes. Use `--identity` if you have multiple signing identities, or `--bundle-id` for a team-specific identifier allowed by the profile.
+The runner installs a test app, requests camera access, runs the iOS package checks, and prints the device’s result and test log. The log includes the cameras found and where each points, the camera permission, and how long `Pause` and `Stop` took to stop the capture session by AVFoundation's own notices. While the camera is on, Camera Check shows the frames it receives. It does not store them. The result stays on screen after the camera closes. Use `--identity` if you have multiple signing identities, or `--bundle-id` for a team-specific identifier allowed by the profile.
+
+Each option adds a check that needs a person holding the device:
+
+| Option | What to do | What the log shows |
+| --- | --- | --- |
+| `--app-switch` | When prompted, swipe Home, wait three seconds, and reopen Camera Check. | Background and foreground, and no frames before `Play`. |
+| `--rotation` | For the back camera and then the front, hold the device in portrait, then with its top on the left, then on the right, then in portrait again, as the screen says. Check that the picture looks upright, and mirrored for the front camera. | For each pose, the frame's size, how long after the interface turned it came, the quarter turns applied, and AVFoundation's rotation coordinator angle. The check fails if a frame has the wrong shape or the turn differs from the coordinator. |
+| `--multitask` | On an iPad, follow the four timed steps: another app beside or over Camera Check, the other app active, Camera Check active, Camera Check alone. | Each second, the session state, the frames received and the running capture sessions, with every scene and interruption event and its reason. Whether frames came back by themselves. |
+| `--expect-permission denied` | First turn off the camera for Camera Check in Settings. Also `"not asked"`, `granted` or `restricted`. | The permission, that `RequestPermission` repeats it at once without a prompt, and what a refused session reports. Only `granted` also captures. |
+| `--expect-permission "not asked" --ask` | Delete Camera Check first, so it has not been asked. | The prompt appears; the log shows the answer, or that `RequestPermission` gave up after 3 seconds. |
+
+To check the same package tests without a device, run `task test-ios-simulator`.
 
 To use your own foreground test host, run `TestIOSLiveCapture` with camera access and `NTCAMERA_TEST_CAMERA=1`.

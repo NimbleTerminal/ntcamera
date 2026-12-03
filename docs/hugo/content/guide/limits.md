@@ -23,8 +23,9 @@ What ntcamera does not do, and what has not been checked. Read this before depen
 
 - **Linux capture on real hardware under ntconfine v0.3.0.** The sandbox's refusals and the worker's startup were checked in a container, which has no camera.
 - **macOS from a distribution-signed build.** Capture and consent were checked with the development build only. See [macOS](../macos/#what-is-pending).
-- **iOS permission denial or revocation, iPad background transitions, and external USB-C camera capture.** The [device checks](../ios/#hardware-verification) cover foreground capture on both devices and background recovery on iPhone.
-- **A stalled camera.** A camera that stops delivering frames without reporting an error still reads as on.
+- **On an iOS or iPadOS device: permission denial or revocation, upright frames and the front camera's mirror, how long a pause or stop takes to turn the camera off, iPad app switching and multitasking, and external USB-C camera capture.** The [device checks](../ios/#hardware-verification) cover foreground capture on both devices and background recovery on iPhone, and Camera Check has options for the rest. The permission states and capture without a camera were checked [in the Simulator](../ios/#in-the-simulator).
+- **The upright turn on an iPad whose front camera sits on its long edge.** The [turn table](../ios/#upright-and-mirrored-frames) follows Apple's orientations for phones. `--rotation` compares it with AVFoundation's rotation coordinator on a device.
+- **A stalled or interrupted camera.** A camera that stops delivering frames without reporting an error still reads as on. On iOS and iPadOS this includes a session iOS has interrupted, for example on an iPad beside another app. See [App switching and multitasking](../ios/#app-switching-and-multitasking).
 - **Android browsers**, and a phone's camera indicator after `Pause`. See [Phones](../phones/#not-yet-checked).
 
 ## Known behavior worth knowing

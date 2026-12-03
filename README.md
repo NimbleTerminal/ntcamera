@@ -15,7 +15,7 @@ The [native iOS guide](https://nimbleterminal.github.io/ntcamera/docs/guide/ios/
 | Linux amd64, arm64 | Pure-Go V4L2, single-planar MMAP, progressive YUYV and UYVY |
 | js/wasm | Video-only `getUserMedia`, detached video element, bounded RGBA canvas readback |
 | macOS | Development build of the Swift AVFoundation worker, which `task picker` and `task demo` build and sign. Live 640×480 capture verified with the built-in MacBook Pro camera on macOS 27.2. Distribution validation is pending. |
-| iOS arm64 | Development backend using AVFoundation inside the app. Discovery, live RGBA frames, explicit pause and resume, and close verified on an iPhone 17 Pro Max (iOS 27.2.1) and an iPad Pro 13-inch (M5). The iPhone also passed background and foreground recovery. |
+| iOS arm64 | Development backend using AVFoundation inside the app. Discovery, live RGBA frames, explicit pause and resume, and close verified on an iPhone 17 Pro Max (iOS 27.2.1) and an iPad Pro 13-inch (M5). The iPhone also passed background and foreground recovery. Camera position, permission ahead of capture and upright, mirrored frames are new and checked in the Simulator and by tests only. In the Simulator, which has no camera, capture fails at once with `ErrDeviceUnavailable`. |
 | Windows | Future native backend. Use the browser for live capture. |
 
 ### Native iOS capture
@@ -27,7 +27,7 @@ scripts/ios-go.sh test -c -tags ntcamera_avfoundation -o /tmp/camera-device.test
 IOS_SDK=iphonesimulator scripts/ios-go.sh test -c -tags ntcamera_avfoundation -o /tmp/camera-simulator.test .
 ```
 
-Set `NSCameraUsageDescription` in the containing app’s Info.plist. From the foreground app, call `ListDevices`, select an ID, and use `ListModes` to choose a supported BGRA size. Call `StartSession` with an empty `WorkerConfig`. The app requests video access on first capture and receives RGBA frames. Pause the session when the app enters the background and close it when finished.
+Set `NSCameraUsageDescription` in the containing app’s Info.plist. From the foreground app, call `ListDevices`, select an ID, and use `ListModes` to choose a supported BGRA size. `FindDevice(devices, ntcamera.PositionFront)` picks the front camera. Call `StartSession` with an empty `WorkerConfig`. The app requests video access on first capture and receives RGBA frames. To ask earlier, while the app loads, call `RequestPermission`. To receive frames upright for the interface and mirrored for the front camera, call `StartSessionWithOptions` with `Upright` and `Mirror`. Pause the session when the app enters the background and close it when finished. Run `task test-ios-simulator` to run the iOS checks in a Simulator.
 
 ntcamera ships as a Go module. Publishing a module version requires no Apple distribution certificate. The team publishing the iOS app links the Go and Swift libraries, supplies the camera usage description, and signs the finished app under its own Apple Developer team. See the [iOS signing guide](https://nimbleterminal.github.io/ntcamera/docs/guide/ios/#sign-and-distribute-the-app).
 

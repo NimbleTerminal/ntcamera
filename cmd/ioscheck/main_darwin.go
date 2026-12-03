@@ -27,15 +27,71 @@ func main() {
 	profile := flag.String("profile", "", "development provisioning profile covering the device")
 	identity := flag.String("identity", "Apple Development", "signing identity name or certificate SHA-1")
 	bundle := flag.String("bundle-id", "dev.nimbleterminal.ntcamera.devicecheck", "test app bundle identifier")
-	manual := flag.Bool("app-switch", false, "also verify a manual background and foreground transition")
+	var c checks
+	flag.BoolVar(&c.appSwitch, "app-switch", false, "also verify a manual background and foreground transition")
+	flag.BoolVar(&c.rotation, "rotation", false, "also check upright and mirrored frames held in portrait and both landscapes, and through rotation")
+	flag.BoolVar(&c.multitask, "multitask", false, "also log what Split View, Slide Over or Stage Manager does to capture on an iPad")
+	flag.StringVar(&c.expect, "expect-permission", "", `check that the app's camera permission is "not asked", "granted", "denied" or "restricted" and what it does; only "granted" also captures`)
+	flag.BoolVar(&c.ask, "ask", false, `with -expect-permission "not asked", show the prompt and give up after 3 s`)
+	simulator := flag.Bool("simulator", false, "run the checks without a camera in a new iOS Simulator, then delete it; needs no device or signing")
+	simType := flag.String("simulator-type", "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M5-12GB", "device type for -simulator")
+	simRuntime := flag.String("simulator-runtime", "", "iOS runtime identifier for -simulator; empty for the newest")
 	flag.Parse()
-	if *device == "" || *profile == "" || flag.NArg() != 0 {
+	if flag.NArg() != 0 || !c.valid() || *simulator == (*device != "" || *profile != "") || (!*simulator && (*device == "" || *profile == "")) {
 		flag.Usage()
 		os.Exit(2)
 	}
-	if err := run(*device, *profile, *identity, *bundle, *manual); err != nil {
+	var err error
+	if *simulator {
+		err = runSimulator(*bundle, *simType, *simRuntime)
+	} else {
+		err = run(*device, *profile, *identity, *bundle, c)
+	}
+	if err != nil {
 		log.Fatal(err)
 	}
+}
+
+// checks are the optional parts of a device run.
+type checks struct {
+	appSwitch, rotation, multitask, ask bool
+	expect                              string
+}
+
+func (c checks) valid() bool {
+	switch c.expect {
+	case "", "not asked", "granted", "denied", "restricted":
+		return !c.ask || c.expect == "not asked"
+	}
+	return false
+}
+
+// env selects the checks in Camera Check and says how long they may take.
+func (c checks) env() (map[string]string, time.Duration) {
+	env := map[string]string{}
+	timeout := 150 * time.Second
+	if c.expect == "" || c.expect == "granted" {
+		env["NTCAMERA_TEST_CAMERA"] = "1"
+	}
+	if c.expect != "" {
+		env["NTCAMERA_EXPECT_PERMISSION"] = c.expect
+	}
+	if c.ask {
+		env["NTCAMERA_CHECK_ASK"] = "1"
+	}
+	if c.appSwitch {
+		env["NTCAMERA_CHECK_SWITCH"] = "1"
+		timeout += 5 * time.Minute
+	}
+	if c.rotation {
+		env["NTCAMERA_CHECK_ROTATE"] = "1"
+		timeout += 9 * time.Minute
+	}
+	if c.multitask {
+		env["NTCAMERA_CHECK_MULTITASK"] = "1"
+		timeout += 7 * time.Minute
+	}
+	return env, timeout
 }
 
 func command(name string, args ...string) *exec.Cmd {
@@ -102,7 +158,14 @@ func prepareBundle(work, app, profile, bundle string) error {
 	return stream(command("plutil", "-replace", "CFBundleIdentifier", "-string", bundle, info))
 }
 
-func run(device, profile, identity, bundle string, manual bool) error {
+// buildCheck links the package tests and the UIKit host into the bundle.
+func buildCheck(app, sdk string) error {
+	build := command("sh", "scripts/ios-go.sh", "test", "-c", "-tags", "ntcamera_avfoundation ntcamera_devicecheck", "-o", filepath.Join(app, "CameraCheck"), ".")
+	build.Env = append(os.Environ(), "IOS_SDK="+sdk)
+	return stream(build)
+}
+
+func run(device, profile, identity, bundle string, c checks) error {
 	work, err := os.MkdirTemp("", "ntcamera-device-")
 	if err != nil {
 		return err
@@ -115,9 +178,7 @@ func run(device, profile, identity, bundle string, manual bool) error {
 	if err := prepareBundle(work, app, profile, bundle); err != nil {
 		return err
 	}
-	build := command("sh", "scripts/ios-go.sh", "test", "-c", "-tags", "ntcamera_avfoundation ntcamera_devicecheck", "-o", filepath.Join(app, "CameraCheck"), ".")
-	build.Env = append(os.Environ(), "IOS_SDK=iphoneos")
-	if err := stream(build); err != nil {
+	if err := buildCheck(app, "iphoneos"); err != nil {
 		return err
 	}
 	if err := stream(command("codesign", "--force", "--sign", identity, "--entitlements", filepath.Join(work, "entitlements.plist"), app)); err != nil {
@@ -128,12 +189,8 @@ func run(device, profile, identity, bundle string, manual bool) error {
 	}
 	// The host writes a separate result for each launch, including after reinstall.
 	id := filepath.Base(work)
-	env := map[string]string{"NTCAMERA_CHECK_ID": id, "NTCAMERA_TEST_CAMERA": "1"}
-	timeout := 150 * time.Second
-	if manual {
-		env["NTCAMERA_CHECK_SWITCH"] = "1"
-		timeout = 7 * time.Minute
-	}
+	env, timeout := c.env()
+	env["NTCAMERA_CHECK_ID"] = id
 	vars, err := json.Marshal(env)
 	if err != nil {
 		return err
