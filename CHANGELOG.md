@@ -5,6 +5,7 @@
 ### Native capture
 
 - **Camera position.** `Device` gains `Position`: `PositionFront`, `PositionBack`, `PositionExternal` or `PositionUnknown`. AVFoundation reports it on iOS, iPadOS and macOS. Linux cameras read `PositionUnknown`. `FindDevice(devices, ntcamera.PositionFront)` picks the front camera without matching names. On iOS and iPadOS, `ListDevices` lists wide-angle cameras first, then ultra wide, telephoto, TrueDepth and external ones, so the first front camera is the usual one. Code that builds `Device` values without field names needs them now.
+- **Permission as its own step.** On iOS and iPadOS, `RequestPermission(ctx)` shows the camera prompt if the user has not been asked, waits for the answer and never starts capture, so a program can ask while it loads. `CameraPermission()` reads the answer without prompting. Both return a `Permission`: `PermissionNotAsked`, `PermissionGranted`, `PermissionDenied` or `PermissionRestricted`. Other platforms return `ErrUnsupported`. A restricted camera now fails capture with its own message, still matching `ErrPermissionDenied`.
 
 ## v0.2.0 (2026-12-02)
 

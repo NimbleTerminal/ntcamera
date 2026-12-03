@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -68,3 +69,23 @@ func probeAVFoundation(ctx context.Context, _ WorkerConfig, device string) (avDi
 // iOS capture runs inside the application.
 func ServeModeProbe(string) error { return ErrUnsupported }
 func ServeWorker(string) error    { return ErrUnsupported }
+
+// CameraPermission reports whether the app may use the camera. It never
+// prompts and never starts capture.
+func CameraPermission() (Permission, error) {
+	if p := (avAuthorizer{}).status(); p != PermissionUnknown {
+		return p, nil
+	}
+	return PermissionUnknown, errors.New("ntcamera: AVFoundation reported an unknown authorization status")
+}
+
+// RequestPermission shows the system's camera prompt if the user has not
+// been asked, and waits for the answer or for ctx. It returns at once when
+// the user has already answered. It never starts capture, so call it while
+// the program loads and start a session later without a prompt appearing
+// then. When ctx ends first it returns PermissionNotAsked with ctx's error;
+// the prompt stays up and the user's answer still counts. The app's
+// Info.plist must carry NSCameraUsageDescription, or iOS ends the app.
+func RequestPermission(ctx context.Context) (Permission, error) {
+	return requestPermission(ctx, avAuthorizer{}, 50*time.Millisecond)
+}

@@ -51,7 +51,7 @@ Each request starts a new generation. Frames and statuses carry `Gen`, so discar
 
 | Error | When |
 | --- | --- |
-| `ErrPermissionDenied` | The operating system refused the camera. On Linux this comes back from `StartSession` directly, because the host opens the device. |
+| `ErrPermissionDenied` | The operating system refused the camera, or on iOS and iPadOS the camera is restricted. On Linux this comes back from `StartSession` directly, because the host opens the device. |
 | `ErrPermissionTimeout` | The user did not answer the macOS or iOS permission prompt within one minute. |
 | `ErrDeviceUnavailable` | The camera is missing, busy, or was unplugged. |
 

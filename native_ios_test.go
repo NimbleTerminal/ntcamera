@@ -4,6 +4,7 @@ package ntcamera
 
 import (
 	"context"
+	"errors"
 	"image"
 	"os"
 	"testing"
@@ -14,8 +15,15 @@ import (
 
 // Exercise the Swift discovery bridge without requesting camera permission.
 func TestIOSDiscovery(t *testing.T) {
-	if _, err := ListDevices(); err != nil {
+	devices, err := ListDevices()
+	if err != nil {
 		t.Fatal(err)
+	}
+	for _, d := range devices {
+		t.Logf("camera %q: %v", d.Name, d.Position)
+	}
+	if front, ok := FindDevice(devices, PositionFront); ok {
+		t.Logf("front camera: %q", front.Name)
 	}
 	if _, err := ListModes(context.Background(), WorkerConfig{}, "ntcamera-nonexistent-device"); err == nil {
 		t.Fatal("expected a discovery error for an unknown camera")
@@ -160,5 +168,97 @@ func checkIOSCapture(t *testing.T, ctx context.Context, beforePause, afterPause 
 	next()
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Read the camera permission without prompting. With
+// NTCAMERA_EXPECT_PERMISSION set to a Permission's text, also check what
+// that answer does to RequestPermission and to capture.
+func TestIOSPermission(t *testing.T) {
+	p, err := CameraPermission()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("camera permission: %v", p)
+	want := os.Getenv("NTCAMERA_EXPECT_PERMISSION")
+	if want == "" {
+		return
+	}
+	if p.String() != want {
+		t.Fatalf("camera permission %v, want %s", p, want)
+	}
+	switch p {
+	case PermissionNotAsked:
+		// A context that is already done asks nothing.
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if got, err := RequestPermission(ctx); !errors.Is(err, context.Canceled) || got != PermissionUnknown {
+			t.Fatalf("RequestPermission with a done context: %v, %v", got, err)
+		}
+		if got, err := CameraPermission(); err != nil || got != PermissionNotAsked {
+			t.Fatalf("permission after a cancelled request: %v, %v", got, err)
+		}
+	case PermissionDenied, PermissionRestricted, PermissionGranted:
+		// The user has answered: no prompt, the same answer at once.
+		start := time.Now()
+		got, err := RequestPermission(context.Background())
+		if err != nil || got != p {
+			t.Fatalf("RequestPermission: %v, %v", got, err)
+		}
+		if elapsed := time.Since(start); elapsed > time.Second {
+			t.Fatalf("RequestPermission took %v to repeat a settled answer", elapsed)
+		}
+		if p != PermissionGranted {
+			checkIOSRefusal(t)
+		}
+	}
+}
+
+// A refused camera fails the session without turning on. Where there is no
+// camera at all, as in the Simulator, the session reports that first.
+func checkIOSRefusal(t *testing.T) {
+	t.Helper()
+	devices, err := ListDevices()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := ErrPermissionDenied
+	if len(devices) == 0 {
+		want = ErrDeviceUnavailable
+	}
+	failures := make(chan error, 1)
+	states := make(chan ntmediabox.State, 16)
+	s, err := StartSession(WorkerConfig{}, Mode{Device: "default", Format: "BGRA", Width: 640, Height: 480}, image.Point{}, func(status ntmediabox.Status) {
+		select {
+		case states <- status.State:
+		default:
+		}
+		if err := StatusError(status); err != nil {
+			select {
+			case failures <- err:
+			default:
+			}
+		}
+	}, func(ntmediabox.Frame) { t.Error("a refused session delivered a frame") })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	select {
+	case err := <-failures:
+		if !errors.Is(err, want) {
+			t.Fatalf("failure %v, want %v", err, want)
+		}
+		t.Logf("refused session reports: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("no failure from a refused session")
+	}
+	for len(states) > 0 {
+		if state := <-states; state == ntmediabox.Playing {
+			t.Fatal("a refused session reported Playing")
+		}
+	}
+	if s.State() != ntmediabox.Failed || !errors.Is(s.Failure(), want) {
+		t.Fatalf("session state %v, failure %v", s.State(), s.Failure())
 	}
 }

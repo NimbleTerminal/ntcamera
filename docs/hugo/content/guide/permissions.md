@@ -12,11 +12,40 @@ weight: 90
 | Browser | The browser, per site, and the operating system's privacy settings. | `browser.ErrPermissionDenied` |
 | Linux | File permissions and ACLs on `/dev/videoN`, for the user running the host. | `ntcamera.ErrPermissionDenied` from `StartSession` |
 | macOS | The Camera privacy setting, for the signed app. | A `Failed` status that matches `ntcamera.ErrPermissionDenied` |
-| iOS and iPadOS | The user grants camera access to the containing app. | A `Failed` status whose `StatusError` matches `ntcamera.ErrPermissionDenied`. |
+| iOS and iPadOS | The user grants camera access to the containing app. Device management or Screen Time can restrict it. | `PermissionDenied` or `PermissionRestricted` from `CameraPermission`, and a `Failed` status whose `StatusError` matches `ntcamera.ErrPermissionDenied`. |
 
 On Linux, inspect a refusal with `ls -l /dev/video0` and `getfacl /dev/video0`. Many desktops give the active login session access through an ACL.
 
 A browser may remember a grant and skip the prompt next time. Revoking it is done in the browser's site settings.
+
+## Asking before the camera is needed
+
+A program can settle permission while it loads and turn the camera on later, so the prompt does not appear in the middle of what it shows. In the browser, call `browser.Request`. In a native iOS or iPadOS app, call `ntcamera.RequestPermission`:
+
+```go
+p, err := ntcamera.RequestPermission(ctx)
+switch {
+case errors.Is(err, ntcamera.ErrUnsupported):
+	// No permission step apart from capture on this platform.
+case err != nil:
+	// ctx ended before the user answered. The prompt stays up.
+case p == ntcamera.PermissionGranted:
+	// StartSession later turns the camera on without a prompt.
+default:
+	// PermissionDenied or PermissionRestricted: explain, and leave the camera off.
+}
+```
+
+| Call | Prompts | Starts capture | Returns |
+| --- | --- | --- | --- |
+| `CameraPermission()` | Never | Never | `PermissionNotAsked`, `PermissionGranted`, `PermissionDenied` or `PermissionRestricted` |
+| `RequestPermission(ctx)` | Only when not asked yet | Never | The user's answer, or at once when there already is one. `PermissionNotAsked` with `ctx`'s error when `ctx` ends first. |
+
+- iOS asks once per app install. After a refusal, `RequestPermission` returns `PermissionDenied` at once and shows nothing. Only the user can change it, in Settings.
+- `PermissionRestricted` means the user cannot grant the camera. Capture reports it as `ErrPermissionDenied`, with a message that says the camera is restricted.
+- A refused session starts nothing and delivers no frame. It reads `Failed`, and `session.Failure()` matches `ErrPermissionDenied` with the text `ntcamera: camera permission denied`.
+- Without `NSCameraUsageDescription` in the app's Info.plist, iOS ends the app when it asks.
+- macOS and Linux return `ErrUnsupported` for both calls. On macOS the signed worker asks on first capture. On Linux the device node's file permissions decide when `StartSession` opens it.
 
 ## The camera is on only when you turn it on
 

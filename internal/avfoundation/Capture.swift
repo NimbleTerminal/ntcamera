@@ -22,7 +22,11 @@ private final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
             return 1
         }
         requestedPermission = false
-        guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized else { return 2 }
+        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        case .authorized: break
+        case .restricted: return 6
+        default: return 2
+        }
         let camera: AVCaptureDevice?
         if let id = selectedID {
             camera = AVCaptureDevice(uniqueID: id)
@@ -179,6 +183,20 @@ public func returnBuffer(_ ptr: UnsafeMutableRawPointer) {
         let image = Unmanaged<CVPixelBuffer>.fromOpaque(ptr).takeRetainedValue()
         CVPixelBufferUnlockBaseAddress(image, .readOnly)
     }
+}
+
+// The raw AVAuthorizationStatus for video. Reading it never prompts.
+@_cdecl("ntcam_authorization")
+public func authorization() -> Int32 {
+    Int32(AVCaptureDevice.authorizationStatus(for: .video).rawValue)
+}
+
+// Shows the system prompt when the user has not been asked and returns at
+// once. Go polls ntcam_authorization for the answer. Nothing here starts
+// capture, so a late answer turns no camera on.
+@_cdecl("ntcam_request_access")
+public func requestAccess() {
+    AVCaptureDevice.requestAccess(for: .video) { _ in }
 }
 
 // Where a camera points, as Go's Position names it. A camera that is not part

@@ -14,6 +14,8 @@ void ntcam_destroy(void *cam);
 int32_t ntcam_running(void *cam);
 void *ntcam_take(void *cam, int32_t width, int32_t height, const void **pixels, intptr_t *stride);
 void ntcam_return(void *buffer);
+int32_t ntcam_authorization(void);
+void ntcam_request_access(void);
 */
 import "C"
 
@@ -45,7 +47,7 @@ func (c *avCamera) Start(format string, width, height int) error {
 	if format != "BGRA" || width < 1 || height < 1 || width > ntmediabox.MaxFrameSide || height > ntmediabox.MaxFrameSide {
 		return errors.New("ntcamera: invalid AVFoundation mode")
 	}
-	switch C.ntcam_start(c.ptr, C.int32_t(width), C.int32_t(height)) {
+	switch code := C.ntcam_start(c.ptr, C.int32_t(width), C.int32_t(height)); code {
 	case 0:
 		c.permissionDeadline = time.Time{}
 		c.width, c.height = width, height
@@ -58,14 +60,8 @@ func (c *avCamera) Start(format string, width, height int) error {
 			return ErrPermissionTimeout
 		}
 		return errPermissionPending
-	case 2:
-		return ErrPermissionDenied
-	case 3:
-		return ErrDeviceUnavailable
-	case 4:
-		return errors.New("camera does not support the requested dimensions")
 	default:
-		return errors.New("AVFoundation could not start the capture session")
+		return avStartError(int(code))
 	}
 }
 
@@ -109,3 +105,9 @@ func discoverAV(device string) (string, error) {
 	defer C.free(unsafe.Pointer(result))
 	return C.GoString(result), nil
 }
+
+// avAuthorizer is AVFoundation's video authorization for this process.
+type avAuthorizer struct{}
+
+func (avAuthorizer) status() Permission { return avPermission(int(C.ntcam_authorization())) }
+func (avAuthorizer) request()           { C.ntcam_request_access() }
