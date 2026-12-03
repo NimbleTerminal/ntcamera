@@ -125,7 +125,7 @@ if err == nil && len(devices) == 0 {
 }
 ```
 
-`task test-ios-simulator` checks all of this. It creates an iPad Simulator, installs Camera Check, runs the package tests inside it once with the camera permission not asked, denied and granted (set with `xcrun simctl privacy`), and once more to see `RequestPermission` give up on an unanswered prompt, then deletes the Simulator. It needs no device and no signing identity. Measured at commit `b346777` with Xcode 27.2 and the iOS 27.2 runtime on an iPad Pro 13-inch (M5) Simulator: every result in the table above, a failed session in 34 to 35 ms, `RequestPermission` giving up after 3 seconds on the unanswered prompt, and the interface orientation read as portrait.
+`task test-ios-simulator` checks all of this. It creates an iPad Simulator, installs Camera Check, runs the package tests inside it once with the camera permission not asked, denied and granted (set with `xcrun simctl privacy`), and once more to see `RequestPermission` give up on an unanswered prompt, then deletes the Simulator. It needs no device and no signing identity. Measured at commit `e9bbe75` with Xcode 27.2 and the iOS 27.2 runtime on an iPad Pro 13-inch (M5) Simulator: every result in the table above, a failed session in 34 to 37 ms, `RequestPermission` giving up after 3 seconds on the unanswered prompt, and the interface orientation read as portrait.
 
 ## Sign and distribute the app
 
@@ -141,7 +141,7 @@ At commit `92ffd44`, Camera Check passed discovery, paused-session resizing, suc
 
 On the iPhone, Camera Check also received live frames, entered the background, and reported a paused session. On returning to the foreground, it received no frames during the check before `Play`, then received a fresh frame after `Play`. The iPad run covered foreground capture. Remaining hardware checks include iPad app switching and multitasking, upright frames and the front camera's mirror, how long a pause takes to turn the camera off, external USB-C camera capture, and permission denial or revocation on a device. TestFlight validation remains open.
 
-Checked in the Simulator only, at commit `b346777` with Xcode 27.2 and the iOS 27.2 runtime on an iPad Pro 13-inch (M5) Simulator, ad hoc signed: an empty camera list, the permission read as not asked, denied and granted, `RequestPermission` giving up on an unanswered prompt, and capture failing at once with `ErrDeviceUnavailable`. See [In the Simulator](#in-the-simulator).
+Checked in the Simulator only, at commit `e9bbe75` with Xcode 27.2 and the iOS 27.2 runtime on an iPad Pro 13-inch (M5) Simulator, ad hoc signed: an empty camera list, the permission read as not asked, denied and granted, `RequestPermission` giving up on an unanswered prompt, and capture failing at once with `ErrDeviceUnavailable`. See [In the Simulator](#in-the-simulator).
 
 ### Run Camera Check on a device
 
