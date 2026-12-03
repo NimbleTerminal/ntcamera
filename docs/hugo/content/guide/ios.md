@@ -26,7 +26,7 @@ IOS_BRIDGE_OUT=build/iphoneos/libNTCameraCapture.a sh "$ntcamera_dir/scripts/ios
     -buildmode=c-archive -tags ntcamera_avfoundation -o build/iphoneos/libapp.a ./cmd/app
 ```
 
-Add **both** archives to the Xcode target’s link phase. Import the generated `libapp.h` for your Go entry points. Link AVFoundation, CoreMedia, CoreVideo and Foundation. If the app or another dependency uses Go’s native DNS resolver, also link `libresolv`. Build with the Swift runtime available at final link. For the simulator, use `IOS_SDK=iphonesimulator` and a separate output directory for both archives and the header.
+Add **both** archives to the Xcode target’s link phase. Import the generated `libapp.h` for your Go entry points. Link AVFoundation, CoreMedia, CoreVideo, Foundation and UIKit. The Swift bridge reads the interface orientation from UIKit for upright frames. If the app or another dependency uses Go’s native DNS resolver, also link `libresolv`. Build with the Swift runtime available at final link. For the simulator, use `IOS_SDK=iphonesimulator` and a separate output directory for both archives and the header.
 
 For live capture, the containing app supplies a foreground UIKit or SwiftUI lifecycle and a camera usage description in its Info.plist. Use a description that explains the feature, for example:
 
