@@ -62,7 +62,9 @@ session, err := ntcamera.StartSessionWithOptions(ntcamera.WorkerConfig{}, mode, 
 - **`Mirror`** flips every frame left to right after it is turned, as a mirror shows a face. Set it for a front camera.
 - **`Output`** bounds the frame as `StartSession`'s box does. A turned frame must fit the box, so pass a square to bound the longer side whichever way the frame turns. An empty `Output` with `Upright` is a square whose side is the capture size's longer side, so frames arrive whole.
 
-The interface orientation is the foreground window scene's, read on the main queue without blocking capture. A frame can be sampled with the previous orientation for up to one frame after the interface turns. When the app has no window scene yet, frames are turned as for portrait.
+The interface orientation is the foreground window scene's, read on the main queue without blocking capture. Each time the camera starts, the last reading is dropped and a fresh one is asked for. Until the main queue answers, upright frames from a front or back camera are dropped rather than turned with a guess, so the first frame can come one main-queue turn later. An app that blocks its main thread while it waits for that first frame waits forever. After the interface turns, a frame can be sampled with the previous orientation for up to one frame. When the app has no window scene, and in a process that is not an app, frames are turned as for portrait.
+
+The capture code also sets the video connection to deliver the sensor's own buffer: mirroring off, and on iOS 17 and later a rotation angle of zero. The table below and `Mirror` rely on that.
 
 | Interface orientation | Back camera | Front camera |
 | --- | --- | --- |

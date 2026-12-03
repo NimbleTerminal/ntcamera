@@ -111,3 +111,34 @@ func TestMirroredSessionFrames(t *testing.T) {
 		}
 	}
 }
+
+// Inside an app the interface orientation is pending until the main queue
+// has answered once after the session starts. An upright frame from a
+// built-in camera is dropped until then, never turned with a guess.
+func TestFrameTurns(t *testing.T) {
+	cases := []struct {
+		upright     bool
+		position    Position
+		orientation interfaceOrientation
+		turns       int
+		deliver     bool
+	}{
+		{false, PositionBack, interfacePending, 0, true},
+		{false, PositionFront, interfaceLandscapeRight, 0, true},
+		{true, PositionBack, interfacePending, 0, false},
+		{true, PositionFront, interfacePending, 0, false},
+		{true, PositionExternal, interfacePending, 0, true},
+		{true, PositionUnknown, interfacePending, 0, true},
+		{true, PositionBack, interfaceLandscapeLeft, 2, true},
+		{true, PositionFront, interfaceLandscapeRight, 2, true},
+		// Outside an app, or with no window scene, portrait is assumed.
+		{true, PositionBack, interfaceUnknown, 1, true},
+	}
+	for _, c := range cases {
+		turns, deliver := frameTurns(c.upright, c.position, c.orientation)
+		if turns != c.turns || deliver != c.deliver {
+			t.Errorf("upright %v, %v camera, interface %d: %d turns, deliver %v; want %d, %v",
+				c.upright, c.position, c.orientation, turns, deliver, c.turns, c.deliver)
+		}
+	}
+}

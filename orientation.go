@@ -7,6 +7,9 @@ import "image"
 type interfaceOrientation int
 
 const (
+	// interfacePending is an app's orientation before the main queue has
+	// answered since the session started.
+	interfacePending            interfaceOrientation = -1
 	interfaceUnknown            interfaceOrientation = 0
 	interfacePortrait           interfaceOrientation = 1
 	interfacePortraitUpsideDown interfaceOrientation = 2
@@ -41,6 +44,20 @@ func uprightTurns(position Position, orientation interfaceOrientation) int {
 		return 3
 	}
 	return 1
+}
+
+// frameTurns returns the quarter turns for a frame and whether to deliver
+// it. An upright frame from a built-in camera waits for the interface
+// orientation: while it is pending the frame is dropped, never turned with
+// a guess. A camera that does not turn with the screen need not wait.
+func frameTurns(upright bool, position Position, orientation interfaceOrientation) (int, bool) {
+	if !upright {
+		return 0, true
+	}
+	if orientation == interfacePending {
+		return 0, position != PositionFront && position != PositionBack
+	}
+	return uprightTurns(position, orientation), true
 }
 
 // mirrorRGBA flips an image left to right in place.

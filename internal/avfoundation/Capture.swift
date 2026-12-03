@@ -73,6 +73,19 @@ private final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
         ]
 #endif
         output.alwaysDiscardsLateVideoFrames = true
+        // Go's turn table and Mirror expect the sensor's own buffer, neither
+        // mirrored nor rotated. Pin both instead of relying on defaults.
+        if let connection = output.connection(with: .video) {
+            if connection.isVideoMirroringSupported {
+                connection.automaticallyAdjustsVideoMirroring = false
+                connection.isVideoMirrored = false
+            }
+#if os(iOS)
+            if #available(iOS 17.0, *), connection.isVideoRotationAngleSupported(0) {
+                connection.videoRotationAngle = 0
+            }
+#endif
+        }
         do {
             try camera.lockForConfiguration()
             camera.activeFormat = format
@@ -83,8 +96,19 @@ private final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
         }
         output.setSampleBufferDelegate(self, queue: samples)
         session.commitConfiguration()
+#if os(iOS)
+        // Ask for a fresh interface orientation while the session starts,
+        // so the first upright frame need not wait long for it.
+        InterfaceOrientation.shared.prime()
+#endif
         session.startRunning()
-        guard session.isRunning else { return 5 }
+        guard session.isRunning else {
+            // Leave nothing behind that could still deliver or run.
+            output.setSampleBufferDelegate(nil, queue: nil)
+            session.stopRunning()
+            samples.sync {}
+            return 5
+        }
         self.session = session
         return 0
     }
@@ -235,26 +259,47 @@ public func cameraPosition(_ ptr: UnsafeMutableRawPointer) -> Int32 {
 }
 
 #if os(iOS)
-// The app's interface orientation as a UIInterfaceOrientation raw value, 0
-// while unknown. UIKit is read only on the main queue. A reader on another
-// thread gets the last value read and queues a fresh read, so capture never
-// waits for the main thread and cannot deadlock with it.
+// The app's interface orientation as a UIInterfaceOrientation raw value:
+// -1 while the main queue has not answered since the last prime, and 0 when
+// it found no window scene. UIKit is read only on the main queue. A reader
+// on another thread gets the last value read and queues a fresh read, so
+// capture never waits for the main thread and cannot deadlock with it.
+// Outside an app bundle, as for a bare test binary, there is no interface
+// to wait for and the value is 0.
 private final class InterfaceOrientation {
     static let shared = InterfaceOrientation()
+    private let inApp = Bundle.main.bundleURL.pathExtension == "app"
     private let lock = NSLock()
-    private var value = 0
+    private var value = -1
     private var pending = false
 
+    // Forgets the last answer, which may be stale, and asks again. Go drops
+    // upright frames until the answer comes.
+    func prime() {
+        guard inApp else { return }
+        lock.lock()
+        value = -1
+        lock.unlock()
+        schedule()
+    }
+
     func current() -> Int {
+        guard inApp else { return 0 }
         lock.lock()
         let value = self.value
-        let schedule = !pending
+        lock.unlock()
+        schedule()
+        return value
+    }
+
+    private func schedule() {
+        lock.lock()
+        let first = !pending
         pending = true
         lock.unlock()
-        if schedule {
+        if first {
             DispatchQueue.main.async { self.refresh() }
         }
-        return value
     }
 
     private func refresh() {
