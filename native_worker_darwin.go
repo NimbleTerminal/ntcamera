@@ -3,8 +3,11 @@
 package ntcamera
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"io"
+	"time"
 
 	"golang.org/x/sys/unix"
 	"nimbleterminal.dev/ntmediabox"
@@ -46,4 +49,23 @@ func ServeModeProbe(device string) error {
 	defer conn.Close()
 	_, err = io.WriteString(conn, result)
 	return err
+}
+
+// ServePermissionProbe writes the camera permission to the host. With
+// request, it first shows the prompt if the user has not been asked and
+// waits for the answer; the host ends the worker to give up. It never
+// starts capture.
+func ServePermissionProbe(request bool) error {
+	if err := checkWorkerSocket(); err != nil {
+		return err
+	}
+	if request {
+		if _, err := requestPermission(context.Background(), avAuthorizer{}, 50*time.Millisecond); err != nil {
+			return err
+		}
+	}
+	status := avAuthorizationRaw()
+	conn := ntmediabox.WorkerConn()
+	defer conn.Close()
+	return json.NewEncoder(conn).Encode(permissionReply{Status: &status})
 }

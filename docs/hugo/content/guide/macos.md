@@ -36,7 +36,7 @@ ntcamera.Mode{Device: "default", Format: "BGRA", Width: 640, Height: 480}
 
 ## Permission
 
-The worker asks for video authorization on the first capture. While the prompt is open the session reads `Loading`.
+The worker asks for video authorization on the first capture. While the prompt is open the session reads `Loading`. To ask before capture, call `RequestPermission(ctx)`, and to read the answer without asking, `CameraPermission()`. Both run the worker beside the host, as `ListDevices` does, and never start capture. See [Asking before the camera is needed](../permissions/#asking-before-the-camera-is-needed).
 
 - `Pause` or `Stop` during the prompt cancels the pending capture. A grant that arrives later takes effect only on the next `Play` or request.
 - A refusal reports `ErrPermissionDenied`, and an unanswered prompt `ErrPermissionTimeout`.
@@ -45,7 +45,7 @@ The worker asks for video authorization on the first capture. While the prompt i
 ## Check it
 
 ```sh
-task test-macos-worker   # the signed worker under the sandbox, with capture paused
+task test-macos-worker   # the signed worker under the sandbox, with capture paused, and the camera permission read
 task test-macos-camera   # asks for the camera and receives two frames
 ```
 

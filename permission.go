@@ -104,3 +104,22 @@ func avStartError(code int) error {
 	}
 	return errors.New("AVFoundation could not start the capture session")
 }
+
+// permissionReply is the macOS worker's answer to a permission probe:
+// AVAuthorizationStatus's raw value, or why there is none.
+type permissionReply struct {
+	Status *int
+	Error  string
+}
+
+func (r permissionReply) permission() (Permission, error) {
+	if r.Error != "" {
+		return PermissionUnknown, errors.New(r.Error)
+	}
+	if r.Status != nil {
+		if p := avPermission(*r.Status); p != PermissionUnknown {
+			return p, nil
+		}
+	}
+	return PermissionUnknown, errors.New("ntcamera: invalid permission reply from worker")
+}

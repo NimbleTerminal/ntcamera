@@ -19,6 +19,8 @@ func main() {
 		err = ntcamera.ServeModeProbe("")
 	case len(os.Args) == 3 && os.Args[1] == "--list-modes" && os.Args[2] != "":
 		err = ntcamera.ServeModeProbe(os.Args[2])
+	case len(os.Args) == 3 && os.Args[1] == "--camera-permission" && (os.Args[2] == "query" || os.Args[2] == "request"):
+		err = ntcamera.ServePermissionProbe(os.Args[2] == "request")
 	default:
 		fmt.Fprintln(os.Stderr, "ntcamera-worker requires a device name and inherited helper descriptors")
 		os.Exit(2)

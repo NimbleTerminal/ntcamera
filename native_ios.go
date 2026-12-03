@@ -71,6 +71,10 @@ func probeAVFoundation(ctx context.Context, _ WorkerConfig, device string) (avDi
 func ServeModeProbe(string) error { return ErrUnsupported }
 func ServeWorker(string) error    { return ErrUnsupported }
 
+// ServePermissionProbe is for the macOS worker. On iOS, call
+// CameraPermission or RequestPermission.
+func ServePermissionProbe(bool) error { return ErrUnsupported }
+
 // CameraPermission reports whether the app may use the camera. It never
 // prompts and never starts capture.
 func CameraPermission() (Permission, error) {

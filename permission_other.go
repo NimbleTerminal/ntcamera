@@ -1,4 +1,4 @@
-//go:build !(ios && cgo && ntcamera_avfoundation)
+//go:build !(ios && cgo && ntcamera_avfoundation) && !(darwin && !ios && ntcamera_macos)
 
 package ntcamera
 

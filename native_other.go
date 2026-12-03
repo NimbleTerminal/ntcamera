@@ -10,3 +10,7 @@ func startHelper(WorkerConfig, Mode, captureOptions, func(ntmediabox.Status), fu
 
 // ServeWorker reports ErrUnsupported on platforms without a native backend.
 func ServeWorker(string) error { return ErrUnsupported }
+
+// ServePermissionProbe reports ErrUnsupported: only the macOS worker has a
+// permission probe.
+func ServePermissionProbe(bool) error { return ErrUnsupported }

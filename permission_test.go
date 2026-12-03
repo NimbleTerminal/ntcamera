@@ -2,6 +2,7 @@ package ntcamera
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"sync"
 	"testing"
@@ -123,5 +124,36 @@ func TestAVFoundationStartErrors(t *testing.T) {
 		if err := avStartError(code); err == nil || errors.Is(err, ErrPermissionDenied) || errors.Is(err, ErrDeviceUnavailable) {
 			t.Errorf("code %d: %v", code, err)
 		}
+	}
+}
+
+// What the macOS worker writes for a permission probe.
+func TestPermissionReply(t *testing.T) {
+	for data, want := range map[string]Permission{
+		`{"Status":0}`: PermissionNotAsked,
+		`{"Status":2}`: PermissionDenied,
+		`{"Status":3}`: PermissionGranted,
+	} {
+		var reply permissionReply
+		if err := json.Unmarshal([]byte(data), &reply); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := reply.permission(); err != nil || got != want {
+			t.Errorf("%s: %v, %v; want %v", data, got, err, want)
+		}
+	}
+	for _, data := range []string{`{"Status":9}`, `{}`} {
+		var reply permissionReply
+		if err := json.Unmarshal([]byte(data), &reply); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := reply.permission(); err == nil {
+			t.Errorf("%s: accepted as %v", data, got)
+		}
+	}
+	granted := 3
+	reply := permissionReply{Status: &granted, Error: "worker failed"}
+	if _, err := reply.permission(); err == nil || err.Error() != "worker failed" {
+		t.Errorf("worker error: %v", err)
 	}
 }

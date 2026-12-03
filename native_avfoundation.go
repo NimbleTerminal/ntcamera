@@ -125,6 +125,9 @@ type avAuthorizer struct{}
 func (avAuthorizer) status() Permission { return avPermission(int(C.ntcam_authorization())) }
 func (avAuthorizer) request()           { C.ntcam_request_access() }
 
+// avAuthorizationRaw is AVAuthorizationStatus's raw value for video.
+func avAuthorizationRaw() int { return int(C.ntcam_authorization()) }
+
 // currentInterfaceOrientation is the app's interface orientation as last
 // read on the main queue, or interfaceUnknown before the first read and
 // outside an app.

@@ -114,6 +114,10 @@ func ServeWorker(device string) error {
 // ServeModeProbe writes the supported modes for the inherited device to the host.
 func ServeModeProbe(device string) error { return serveDevice(device, true) }
 
+// ServePermissionProbe reports ErrUnsupported: Linux has no permission
+// step apart from opening the device.
+func ServePermissionProbe(bool) error { return ErrUnsupported }
+
 func serveDevice(device string, probe bool) error {
 	if !validDevice(device) {
 		return errors.New("ntcamera: invalid worker device name")

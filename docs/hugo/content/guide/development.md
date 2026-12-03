@@ -38,7 +38,7 @@ The submodule is the guide's theme. Without it everything but the guide builds.
 | `task fuzz FUZZTIME=30s` | Exercise mode selection and V4L2 driver-grid clipping for 30 seconds, without a camera |
 | `task test-wasm` | The browser tests, under Node with a mock browser |
 | `task test-linux-camera MODE=video0.YUYV.640x480` | Two frames from a real Linux camera through the confined worker |
-| `task test-macos-worker` | The signed macOS worker under the sandbox, with capture paused |
+| `task test-macos-worker` | The signed macOS worker under the sandbox, with capture paused, and the camera permission read without a prompt |
 | `task test-macos-camera` | Two frames from a Mac's camera. Turns the camera on. |
 | `task test-ios-simulator` | The iOS checks inside a UIKit app in a new iPad Simulator, once for each camera permission, then deletes the Simulator. Needs no device or signing. |
 

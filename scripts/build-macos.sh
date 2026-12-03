@@ -52,5 +52,5 @@ codesign --verify --deep --strict "$contents/.."
 
 if [ "${1:-}" = "--check-worker" ]; then
     NTCAMERA_TEST_WORKER="$contents/MacOS/ntcamera-worker" go test -mod=readonly -tags ntcamera_macos \
-        -run '^TestMacWorker(Paused|Discovery)$' -count=1 -v .
+        -run '^TestMacWorker(Paused|Discovery|Permission)$' -count=1 -v .
 fi

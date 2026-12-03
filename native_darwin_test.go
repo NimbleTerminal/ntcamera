@@ -81,3 +81,18 @@ func TestMacWorkerDiscovery(t *testing.T) {
 		}
 	}
 }
+
+// Reading the permission through the signed worker never prompts.
+func TestMacWorkerPermission(t *testing.T) {
+	path := os.Getenv("NTCAMERA_TEST_WORKER")
+	if path == "" {
+		t.Skip("set NTCAMERA_TEST_WORKER to a signed macOS worker")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	p, err := probePermission(ctx, WorkerConfig{WorkerPath: path}, "query")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("camera permission: %v", p)
+}
