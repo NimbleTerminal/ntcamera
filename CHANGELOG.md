@@ -1,9 +1,14 @@
 # CHANGELOG
 
-## Unreleased
+## v0.2.0 (2026-12-02)
 
-- Add native arm64 iOS capture through in-process AVFoundation. Foreground discovery, frame delivery, explicit pause and resume, and close passed on iPhone and iPad. The iPhone also resumed capture after an app switch and explicit play.
-- Add `task fuzz` for mode selection on V4L2 grids, discrete AVFoundation sizes, and clipping V4L2 driver ranges to supported dimensions.
+Native arm64 apps on iOS and iPadOS 16 or later can now capture live RGBA frames through ntcamera’s existing Go session API. The opt-in AVFoundation backend runs inside the app.
+
+### Details
+
+- **App integration.** Use `scripts/ios-go.sh` to build for device or simulator. When embedding Go as a C archive, set `IOS_BRIDGE_OUT` and link the Swift bridge alongside the Go archive. The app publisher supplies the camera usage description and signs the app. [iOS integration guide](https://nimbleterminal.github.io/ntcamera/docs/guide/ios/)
+- **Hardware verification.** At `92ffd44`, a development-signed app passed discovery, live capture, explicit pause and resume, and close on an iPhone 17 Pro Max and an iPad Pro 13-inch (M5). After an app switch on iPhone, frames stayed paused until `Play`.
+- **Test coverage.** CI builds the iOS fallback and links device and simulator tests on macOS. `task fuzz` covers V4L2 and AVFoundation mode selection and V4L2 range clipping.
 
 ## v0.1.0 (2026-12-01)
 
