@@ -20,18 +20,20 @@ func CameraPermission() (Permission, error) {
 
 // RequestPermission has the signed worker beside the host executable show
 // the camera prompt if the user has not been asked, and waits for the
-// answer or for ctx. It never starts capture. When ctx ends first it ends
-// the worker and returns PermissionNotAsked with ctx's error; the prompt
-// stays up and the user's answer still counts.
+// answer or for ctx. It never starts capture. When ctx is done, before or
+// while waiting, it ends the worker and returns the permission as it
+// stands, read without asking, with ctx's error: while the prompt is
+// unanswered that is PermissionNotAsked. The prompt stays up and the
+// user's answer still counts.
 func RequestPermission(ctx context.Context) (Permission, error) {
-	if err := ctx.Err(); err != nil {
-		return PermissionUnknown, err
+	if ctx.Err() == nil {
+		p, err := probePermission(ctx, WorkerConfig{}, "request")
+		if ctx.Err() == nil {
+			return p, err
+		}
 	}
-	p, err := probePermission(ctx, WorkerConfig{}, "request")
-	if err != nil && ctx.Err() != nil {
-		return PermissionNotAsked, ctx.Err()
-	}
-	return p, err
+	p, _ := CameraPermission()
+	return p, ctx.Err()
 }
 
 func probePermission(ctx context.Context, cfg WorkerConfig, mode string) (Permission, error) {

@@ -98,11 +98,15 @@ func TestRequestPermissionGivesUpWithTheContext(t *testing.T) {
 	if !errors.Is(err, context.DeadlineExceeded) || got != PermissionNotAsked || a.requests != 1 {
 		t.Fatalf("got %v, %v after %d requests", got, err, a.requests)
 	}
+	// A context that is already done asks nothing and reports the
+	// permission as it stands, with the context's error.
 	cancelled, stop := context.WithCancel(context.Background())
 	stop()
-	a = &fakeAuthorizer{current: PermissionNotAsked}
-	if got, err := requestPermission(cancelled, a, time.Millisecond); !errors.Is(err, context.Canceled) || got != PermissionUnknown || a.requests != 0 {
-		t.Fatalf("cancelled context: got %v, %v after %d requests", got, err, a.requests)
+	for _, current := range []Permission{PermissionNotAsked, PermissionGranted, PermissionDenied, PermissionRestricted} {
+		a = &fakeAuthorizer{current: current, answer: PermissionGranted}
+		if got, err := requestPermission(cancelled, a, time.Millisecond); !errors.Is(err, context.Canceled) || got != current || a.requests != 0 {
+			t.Fatalf("cancelled context, %v: got %v, %v after %d requests", current, got, err, a.requests)
+		}
 	}
 }
 

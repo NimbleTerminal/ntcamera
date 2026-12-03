@@ -192,7 +192,7 @@ func TestIOSPermission(t *testing.T) {
 		// A context that is already done asks nothing.
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		if got, err := RequestPermission(ctx); !errors.Is(err, context.Canceled) || got != PermissionUnknown {
+		if got, err := RequestPermission(ctx); !errors.Is(err, context.Canceled) || got != PermissionNotAsked {
 			t.Fatalf("RequestPermission with a done context: %v, %v", got, err)
 		}
 		if got, err := CameraPermission(); err != nil || got != PermissionNotAsked {

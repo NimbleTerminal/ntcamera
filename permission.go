@@ -65,13 +65,15 @@ type authorizer interface {
 }
 
 // requestPermission asks only when the user has not been asked, then checks
-// every poll until the user answers or ctx is done. It never starts capture,
-// so an answer that comes after ctx is done turns nothing on.
+// every poll until the user answers or ctx is done. A done ctx returns the
+// permission as it stands, read without asking, with ctx's error. It never
+// starts capture, so an answer that comes after ctx is done turns nothing on.
 func requestPermission(ctx context.Context, a authorizer, poll time.Duration) (Permission, error) {
+	p := a.status()
 	if err := ctx.Err(); err != nil {
-		return PermissionUnknown, err
+		return p, err
 	}
-	if p := a.status(); p != PermissionNotAsked {
+	if p != PermissionNotAsked {
 		return p, nil
 	}
 	a.request()
@@ -80,7 +82,7 @@ func requestPermission(ctx context.Context, a authorizer, poll time.Duration) (P
 	for {
 		select {
 		case <-ctx.Done():
-			return PermissionNotAsked, ctx.Err()
+			return a.status(), ctx.Err()
 		case <-tick.C:
 			if p := a.status(); p != PermissionNotAsked {
 				return p, nil

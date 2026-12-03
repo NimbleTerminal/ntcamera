@@ -28,7 +28,8 @@ switch {
 case errors.Is(err, ntcamera.ErrUnsupported):
 	// No permission step apart from capture on this platform.
 case err != nil:
-	// ctx ended before the user answered. The prompt stays up.
+	// ctx ended before the user answered: p is the permission as it
+	// stands, PermissionNotAsked while the prompt is up.
 case p == ntcamera.PermissionGranted:
 	// StartSession later turns the camera on without a prompt.
 default:
@@ -39,7 +40,7 @@ default:
 | Call | Prompts | Starts capture | Returns |
 | --- | --- | --- | --- |
 | `CameraPermission()` | Never | Never | `PermissionNotAsked`, `PermissionGranted`, `PermissionDenied` or `PermissionRestricted` |
-| `RequestPermission(ctx)` | Only when not asked yet | Never | The user's answer, or at once when there already is one. `PermissionNotAsked` with `ctx`'s error when `ctx` ends first. |
+| `RequestPermission(ctx)` | Only when not asked yet | Never | The user's answer, or at once when there already is one. When `ctx` is done, before or while waiting, the permission as it stands with `ctx`'s error: `PermissionNotAsked` while the prompt is up. |
 
 - iOS asks once per app install. After a refusal, `RequestPermission` returns `PermissionDenied` at once and shows nothing. Only the user can change it, in Settings.
 - `PermissionRestricted` means the user cannot grant the camera. Capture reports it as `ErrPermissionDenied`, with a message that says the camera is restricted.
