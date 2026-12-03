@@ -198,6 +198,23 @@ func TestIOSPermission(t *testing.T) {
 		if got, err := CameraPermission(); err != nil || got != PermissionNotAsked {
 			t.Fatalf("permission after a cancelled request: %v, %v", got, err)
 		}
+		if os.Getenv("NTCAMERA_CHECK_ASK") != "1" {
+			return
+		}
+		// Ask, and give up after a while: the prompt stays up. On a device
+		// the person may answer first.
+		ctx, cancel = context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		start := time.Now()
+		got, err := RequestPermission(ctx)
+		switch {
+		case errors.Is(err, context.DeadlineExceeded) && got == PermissionNotAsked:
+			t.Logf("RequestPermission gave up with the prompt unanswered after %v", time.Since(start).Round(time.Millisecond))
+		case err == nil && got != PermissionNotAsked:
+			t.Logf("RequestPermission: the person answered %v after %v", got, time.Since(start).Round(time.Millisecond))
+		default:
+			t.Fatalf("RequestPermission: %v, %v", got, err)
+		}
 	case PermissionDenied, PermissionRestricted, PermissionGranted:
 		// The user has answered: no prompt, the same answer at once.
 		start := time.Now()
@@ -260,5 +277,61 @@ func checkIOSRefusal(t *testing.T) {
 	}
 	if s.State() != ntmediabox.Failed || !errors.Is(s.Failure(), want) {
 		t.Fatalf("session state %v, failure %v", s.State(), s.Failure())
+	}
+}
+
+// What capture does where there is no camera, as in the iOS Simulator: no
+// devices, a typed error for modes, and a session that fails at once with
+// ErrDeviceUnavailable instead of asking for permission first. The
+// Simulator runner sets NTCAMERA_CHECK_SIMULATOR=1.
+func TestIOSWithoutCamera(t *testing.T) {
+	if os.Getenv("NTCAMERA_CHECK_SIMULATOR") != "1" {
+		t.Skip("set NTCAMERA_CHECK_SIMULATOR=1 where there is no camera")
+	}
+	devices, err := ListDevices()
+	if err != nil || len(devices) != 0 {
+		t.Fatalf("ListDevices: %v, %v", devices, err)
+	}
+	if _, ok := FindDevice(devices, PositionFront); ok {
+		t.Fatal("found a front camera in an empty list")
+	}
+	_, err = ListModes(context.Background(), WorkerConfig{}, "default")
+	if !errors.Is(err, ErrDeviceUnavailable) {
+		t.Fatalf("ListModes: %v", err)
+	}
+	t.Logf("ListModes(default): %v", err)
+	permission, err := CameraPermission()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("camera permission: %v", permission)
+	failures := make(chan error, 1)
+	start := time.Now()
+	s, err := StartSession(WorkerConfig{}, Mode{Device: "default", Format: "BGRA", Width: 640, Height: 480}, image.Point{}, func(status ntmediabox.Status) {
+		if err := StatusError(status); err != nil {
+			select {
+			case failures <- err:
+			default:
+			}
+		}
+	}, func(ntmediabox.Frame) { t.Error("a frame arrived without a camera") })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	select {
+	case err := <-failures:
+		if !errors.Is(err, ErrDeviceUnavailable) {
+			t.Fatalf("failure %v", err)
+		}
+		t.Logf("StartSession(default) failed after %v: %v", time.Since(start).Round(time.Millisecond), err)
+	case <-time.After(3 * time.Second):
+		t.Fatalf("no failure after 3 s; state %v", s.State())
+	}
+	if s.State() != ntmediabox.Failed || !errors.Is(s.Failure(), ErrDeviceUnavailable) {
+		t.Fatalf("state %v, failure %v", s.State(), s.Failure())
+	}
+	if after, _ := CameraPermission(); after != permission {
+		t.Fatalf("permission changed from %v to %v", permission, after)
 	}
 }

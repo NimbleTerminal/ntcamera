@@ -100,7 +100,7 @@ func (c *avCamera) Frame(boxW, boxH int) ([]byte, int, int, error) {
 	src := unsafe.Slice((*byte)(data), int(stride)*c.height)
 	turns := 0
 	if c.upright {
-		turns = uprightTurns(c.position, interfaceOrientation(C.ntcam_interface_orientation()))
+		turns = uprightTurns(c.position, currentInterfaceOrientation())
 	}
 	return avfoundation.Turned(src, c.width, c.height, int(stride), boxW, boxH, turns)
 }
@@ -124,3 +124,10 @@ type avAuthorizer struct{}
 
 func (avAuthorizer) status() Permission { return avPermission(int(C.ntcam_authorization())) }
 func (avAuthorizer) request()           { C.ntcam_request_access() }
+
+// currentInterfaceOrientation is the app's interface orientation as last
+// read on the main queue, or interfaceUnknown before the first read and
+// outside an app.
+func currentInterfaceOrientation() interfaceOrientation {
+	return interfaceOrientation(C.ntcam_interface_orientation())
+}

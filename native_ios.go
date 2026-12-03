@@ -61,8 +61,8 @@ func probeAVFoundation(ctx context.Context, _ WorkerConfig, device string) (avDi
 	if err = json.Unmarshal([]byte(data), &reply); err != nil {
 		return reply, err
 	}
-	if reply.Error != "" {
-		return reply, errors.New(reply.Error)
+	if err := reply.err(); err != nil {
+		return reply, err
 	}
 	return reply, ctx.Err()
 }

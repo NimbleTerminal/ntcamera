@@ -2,6 +2,7 @@ package ntcamera
 
 import (
 	"encoding/json"
+	"errors"
 	"testing"
 )
 
@@ -83,5 +84,21 @@ func TestAVFoundationDeviceListing(t *testing.T) {
 		if _, err := avDevices(reply); err == nil {
 			t.Errorf("accepted %s", bad)
 		}
+	}
+}
+
+// The bridge's reply for a camera that is not there, as on a Simulator.
+func TestAVFoundationMissingCamera(t *testing.T) {
+	const text = "The selected camera is unavailable. Reconnect it and rescan."
+	var reply avDiscovery
+	if err := json.Unmarshal([]byte(`{"Error":"`+text+`"}`), &reply); err != nil {
+		t.Fatal(err)
+	}
+	err := reply.err()
+	if !errors.Is(err, ErrDeviceUnavailable) || err.Error() != text {
+		t.Fatalf("got %v", err)
+	}
+	if err := (avDiscovery{Sizes: nil}).err(); err != nil {
+		t.Fatalf("a reply without an error gave %v", err)
 	}
 }

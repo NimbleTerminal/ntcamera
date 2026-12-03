@@ -50,3 +50,13 @@ func avDevices(reply avDiscovery) ([]Device, error) {
 	}
 	return devices, nil
 }
+
+// err returns the reply's error. The bridge reports one only for a selected
+// camera that is not there, so it matches ErrDeviceUnavailable and keeps
+// the bridge's text.
+func (r avDiscovery) err() error {
+	if r.Error == "" {
+		return nil
+	}
+	return &statusError{text: r.Error, reason: ErrDeviceUnavailable}
+}

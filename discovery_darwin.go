@@ -4,7 +4,6 @@ package ntcamera
 
 import (
 	"context"
-	"errors"
 
 	"nimbleterminal.dev/ntmediabox"
 )
@@ -29,8 +28,8 @@ func probeAVFoundation(ctx context.Context, cfg WorkerConfig, device string) (av
 	if err := readProbe(ctx, helper, &reply); err != nil {
 		return reply, err
 	}
-	if reply.Error != "" {
-		return reply, errors.New(reply.Error)
+	if err := reply.err(); err != nil {
+		return reply, err
 	}
 	return reply, nil
 }

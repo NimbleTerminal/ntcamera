@@ -18,6 +18,17 @@ private final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
     init(_ selector: String) { self.selector = selector }
 
     func start(width: Int, height: Int) -> Int32 {
+        // Finding the camera needs no permission. Without one, as in the
+        // Simulator, report it at once instead of prompting for nothing.
+        let camera: AVCaptureDevice?
+        if let id = selectedID {
+            camera = AVCaptureDevice(uniqueID: id)
+        } else if selector == "default" {
+            camera = AVCaptureDevice.default(for: .video)
+        } else {
+            camera = AVCaptureDevice(uniqueID: selector)
+        }
+        guard let camera, camera.hasMediaType(.video) else { return 3 }
         if AVCaptureDevice.authorizationStatus(for: .video) == .notDetermined {
             if !requestedPermission {
                 requestedPermission = true
@@ -31,15 +42,6 @@ private final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
         case .restricted: return 6
         default: return 2
         }
-        let camera: AVCaptureDevice?
-        if let id = selectedID {
-            camera = AVCaptureDevice(uniqueID: id)
-        } else if selector == "default" {
-            camera = AVCaptureDevice.default(for: .video)
-        } else {
-            camera = AVCaptureDevice(uniqueID: selector)
-        }
-        guard let camera, camera.hasMediaType(.video) else { return 3 }
         selectedID = camera.uniqueID
         position = positionCode(camera)
         guard let format = camera.formats.first(where: {
