@@ -26,6 +26,7 @@ func TestFindDevice(t *testing.T) {
 		{ID: "front-wide", Name: "Front Camera", Position: PositionFront},
 		{ID: "front-depth", Name: "Front TrueDepth Camera", Position: PositionFront},
 		{ID: "usb", Name: "USB Camera", Position: PositionExternal},
+		{ID: "video0", Name: "Somewhere", Position: PositionUnknown},
 	}
 	for position, want := range map[Position]string{
 		PositionFront:    "front-wide",
