@@ -166,6 +166,10 @@ func startLive(t *testing.T, ctx context.Context, id string, opts SessionOptions
 	return l
 }
 
+// firstFrame leaves time to answer the permission prompt, which appears
+// with the first capture of a fresh install.
+const firstFrame = 90 * time.Second
+
 // waitFrame waits for a frame that passes ok.
 func (l *liveSession) waitFrame(t *testing.T, ctx context.Context, limit time.Duration, ok func(image.Point) bool) (image.Point, bool) {
 	t.Helper()
@@ -215,7 +219,7 @@ func checkUpright(t *testing.T, d Device) {
 	defer cancel()
 	mirror := d.Position == PositionFront
 	l := startLive(t, ctx, d.ID, SessionOptions{Output: image.Pt(720, 720), Upright: true, Mirror: mirror}, image.Pt(1280, 720))
-	if _, ok := l.waitFrame(t, ctx, 30*time.Second, func(image.Point) bool { return true }); !ok {
+	if _, ok := l.waitFrame(t, ctx, firstFrame, func(image.Point) bool { return true }); !ok {
 		t.Fatal("no frame")
 	}
 	look := "upright"
@@ -279,7 +283,7 @@ func TestIOSStopsCapture(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	l := startLive(t, ctx, "default", SessionOptions{}, image.Pt(640, 480))
-	if _, ok := l.waitFrame(t, ctx, 30*time.Second, func(image.Point) bool { return true }); !ok {
+	if _, ok := l.waitFrame(t, ctx, firstFrame, func(image.Point) bool { return true }); !ok {
 		t.Fatal("no frame")
 	}
 	if n := ioscheck.RunningSessions(); n != 1 {
@@ -339,7 +343,7 @@ func TestIOSMultitasking(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
 	defer cancel()
 	l := startLive(t, ctx, "default", SessionOptions{Upright: true}, image.Pt(640, 480))
-	if _, ok := l.waitFrame(t, ctx, 30*time.Second, func(image.Point) bool { return true }); !ok {
+	if _, ok := l.waitFrame(t, ctx, firstFrame, func(image.Point) bool { return true }); !ok {
 		t.Fatal("no frame")
 	}
 	steps := []struct {
