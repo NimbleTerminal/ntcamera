@@ -209,8 +209,12 @@ func TestIOSPermission(t *testing.T) {
 			return
 		}
 		// Ask, and give up after a while: the prompt stays up. On a device
-		// the person may answer first.
-		ctx, cancel = context.WithTimeout(context.Background(), 3*time.Second)
+		// the person has 30 s to answer first; in the Simulator nobody can.
+		wait := 30 * time.Second
+		if inSimulator() {
+			wait = 3 * time.Second
+		}
+		ctx, cancel = context.WithTimeout(context.Background(), wait)
 		defer cancel()
 		start := time.Now()
 		got, err := RequestPermission(ctx)

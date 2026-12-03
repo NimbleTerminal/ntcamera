@@ -32,7 +32,7 @@ func main() {
 	flag.BoolVar(&c.rotation, "rotation", false, "also check upright and mirrored frames held in portrait and both landscapes, and through rotation")
 	flag.BoolVar(&c.multitask, "multitask", false, "also log what Split View, Slide Over or Stage Manager does to capture on an iPad")
 	flag.StringVar(&c.expect, "expect-permission", "", `check that the app's camera permission is "not asked", "granted", "denied" or "restricted" and what it does; only "granted" also captures`)
-	flag.BoolVar(&c.ask, "ask", false, `with -expect-permission "not asked", show the prompt and give up after 3 s`)
+	flag.BoolVar(&c.ask, "ask", false, `with -expect-permission "not asked", show the prompt and give up after 30 s (3 s in the Simulator)`)
 	simulator := flag.Bool("simulator", false, "run the checks without a camera in a new iOS Simulator, then delete it; needs no device or signing")
 	simType := flag.String("simulator-type", "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M5-12GB", "device type for -simulator")
 	simRuntime := flag.String("simulator-runtime", "", "iOS runtime identifier for -simulator; empty for the newest")
