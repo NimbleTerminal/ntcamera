@@ -181,6 +181,25 @@ public func returnBuffer(_ ptr: UnsafeMutableRawPointer) {
     }
 }
 
+// Where a camera points, as Go's Position names it. A camera that is not part
+// of the device counts as external whatever position it reports.
+private func position(_ camera: AVCaptureDevice) -> String {
+#if os(iOS)
+    if #available(iOS 17.0, *), camera.deviceType == .external { return "external" }
+#else
+    if #available(macOS 14.0, *) {
+        if camera.deviceType == .external || camera.deviceType == .continuityCamera { return "external" }
+    } else if camera.deviceType == .externalUnknown {
+        return "external"
+    }
+#endif
+    switch camera.position {
+    case .front: return "front"
+    case .back: return "back"
+    default: return ""
+    }
+}
+
 // A nil selector lists devices. A supplied selector lists its unique sizes.
 // Both queries run in the worker and leave the capture session unopened.
 @_cdecl("ntcam_discover")
@@ -215,8 +234,14 @@ public func discover(_ selector: UnsafePointer<CChar>?) -> UnsafeMutablePointer<
                 types.append(.externalUnknown)
             }
 #endif
-            let cameras = AVCaptureDevice.DiscoverySession(deviceTypes: types, mediaType: .video, position: .unspecified).devices
-            reply = ["Devices": cameras.map { ["ID": $0.uniqueID, "Name": $0.localizedName] }]
+            // List each position's basic wide-angle camera before its other
+            // built-in cameras, whatever order the session returns them in.
+            let rank = { (camera: AVCaptureDevice) in types.firstIndex(of: camera.deviceType) ?? types.count }
+            let cameras = AVCaptureDevice.DiscoverySession(deviceTypes: types, mediaType: .video, position: .unspecified)
+                .devices.enumerated()
+                .sorted { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }
+                .map(\.element)
+            reply = ["Devices": cameras.map { ["ID": $0.uniqueID, "Name": $0.localizedName, "Position": position($0)] }]
         }
         guard let json = try? JSONSerialization.data(withJSONObject: reply),
               let string = String(data: json, encoding: .utf8) else { return nil }

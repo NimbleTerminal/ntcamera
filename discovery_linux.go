@@ -45,7 +45,7 @@ func listDevices(dev, sys string) ([]Device, error) {
 		if name == "" {
 			name = id
 		}
-		devices = append(devices, Device{id, name})
+		devices = append(devices, Device{ID: id, Name: name})
 	}
 	sort.Slice(devices, func(i, j int) bool {
 		a, b := devices[i].ID, devices[j].ID

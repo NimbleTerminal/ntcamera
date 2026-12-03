@@ -52,6 +52,7 @@ mode, ok := ntcamera.ChooseMode(devices[0].ID, ranges, image.Pt(640, 480))
 ```
 
 - `ListDevices` lists candidate cameras without opening them. A Linux camera can also expose nodes that carry only metadata; `ListModes` checks that a node can capture.
+- `Device.Position` says where a camera points: `PositionFront`, `PositionBack`, `PositionExternal`, or `PositionUnknown` where the system does not say. AVFoundation reports it on iOS, iPadOS and macOS. Every Linux camera reads `PositionUnknown`. `ntcamera.FindDevice(devices, ntcamera.PositionFront)` returns the first front camera. Keep `Name` for display: it changes with the device and the language.
 - `ListModes` queries supported formats and sizes in a short-lived desktop worker or directly in the iOS app. It does not start capture.
 - `ChooseMode` picks the supported size nearest a target.
 

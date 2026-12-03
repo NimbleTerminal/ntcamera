@@ -4,23 +4,14 @@ package ntcamera
 
 import (
 	"context"
-	"errors"
 	"image"
-	"strings"
 	"time"
-	"unicode"
 
 	"nimbleterminal.dev/ntmediabox"
 )
 
-type avDiscovery struct {
-	Devices []Device
-	Sizes   []image.Point
-	Error   string
-}
-
-// ListDevices discovers video cameras through AVFoundation.
-// Enumeration does not start capture or request permission.
+// ListDevices discovers video cameras through AVFoundation, with where each
+// one points. Enumeration does not start capture or request permission.
 func ListDevices() ([]Device, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -28,21 +19,7 @@ func ListDevices() ([]Device, error) {
 	if err != nil {
 		return nil, err
 	}
-	for i, d := range reply.Devices {
-		if _, err := (Mode{d.ID, "BGRA", 1, 1}).OpenRequest(false); err != nil {
-			return nil, err
-		}
-		if strings.IndexFunc(d.ID, unicode.IsControl) >= 0 {
-			return nil, errors.New("ntcamera: invalid camera ID from worker")
-		}
-		reply.Devices[i].Name = strings.Map(func(r rune) rune {
-			if !unicode.IsPrint(r) {
-				return ' '
-			}
-			return r
-		}, d.Name)
-	}
-	return reply.Devices, nil
+	return avDevices(reply)
 }
 
 // ListModes reports the selected AVFoundation device's discrete output dimensions.

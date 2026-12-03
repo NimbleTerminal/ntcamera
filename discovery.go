@@ -8,9 +8,62 @@ import (
 )
 
 // Device identifies a candidate camera node. ID is suitable for Mode.Device.
-// Name is the display name from the operating system.
+// Name is the display name from the operating system. Choose a camera by its
+// Position, not its Name: names are for display and vary with the device and
+// language.
 type Device struct {
 	ID, Name string
+	// Position is where the camera points. It is PositionUnknown where the
+	// system does not say, which includes every Linux camera.
+	Position Position
+}
+
+// Position says where a camera sits and which way it points.
+type Position int
+
+const (
+	// PositionUnknown is a camera whose system does not say where it is.
+	PositionUnknown Position = iota
+	// PositionFront is built into the screen side of a phone or tablet and
+	// points at the person holding it.
+	PositionFront
+	// PositionBack is built into the back of a phone or tablet and points
+	// away from the person holding it.
+	PositionBack
+	// PositionExternal is a camera that is not part of the device, such as
+	// a USB camera or a Continuity Camera.
+	PositionExternal
+)
+
+func (p Position) String() string {
+	switch p {
+	case PositionFront:
+		return "front"
+	case PositionBack:
+		return "back"
+	case PositionExternal:
+		return "external"
+	}
+	return "unknown"
+}
+
+// FindDevice returns the first device in devices at the given position, in
+// the order ListDevices gives them. On iOS and iPadOS, ListDevices lists the
+// wide-angle cameras first, then ultra wide, telephoto and TrueDepth, then
+// external ones, so FindDevice(devices, PositionFront) is the usual front
+// camera, or the ultra wide front camera of an iPad that has no other.
+// It reports false when no device is at that position or position is
+// PositionUnknown.
+func FindDevice(devices []Device, position Position) (Device, bool) {
+	if position == PositionUnknown {
+		return Device{}, false
+	}
+	for _, d := range devices {
+		if d.Position == position {
+			return d, true
+		}
+	}
+	return Device{}, false
 }
 
 // ModeRange describes discrete or stepwise capture dimensions for one format.

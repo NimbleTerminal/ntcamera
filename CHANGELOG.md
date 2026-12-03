@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## Unreleased
+
+### Native capture
+
+- **Camera position.** `Device` gains `Position`: `PositionFront`, `PositionBack`, `PositionExternal` or `PositionUnknown`. AVFoundation reports it on iOS, iPadOS and macOS. Linux cameras read `PositionUnknown`. `FindDevice(devices, ntcamera.PositionFront)` picks the front camera without matching names. On iOS and iPadOS, `ListDevices` lists wide-angle cameras first, then ultra wide, telephoto, TrueDepth and external ones, so the first front camera is the usual one. Code that builds `Device` values without field names needs them now.
+
 ## v0.2.0 (2026-12-02)
 
 Native arm64 apps on iOS and iPadOS 16 or later can now capture live RGBA frames through ntcamera’s existing Go session API. The opt-in AVFoundation backend runs inside the app.

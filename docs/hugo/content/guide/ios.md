@@ -37,13 +37,13 @@ For live capture, the containing app supplies a foreground UIKit or SwiftUI life
 
 ## Open and control the camera
 
-1. Call `ListDevices()` to show a picker, or use the device ID `"default"`. Discovery leaves the camera off.
+1. Call `ListDevices()` to show a picker, or use the device ID `"default"`, which is the back camera on an iPhone or iPad. For the front camera, call `ntcamera.FindDevice(devices, ntcamera.PositionFront)` and use its `ID`. Discovery leaves the camera off. It lists wide-angle cameras first, then ultra wide, telephoto, TrueDepth and, on iPadOS 17 and later, external cameras, which read `PositionExternal`. An iPad whose only front camera is an ultra wide still has a front camera to find.
 2. Call `ListModes(ctx, cfg, id)` and pass the returned ranges to `ChooseMode(id, ranges, image.Pt(640, 480))`. Check the error and the selection boolean. AVFoundation reports discrete BGRA acquisition sizes.
 3. After the user asks for capture, call `StartSession(cfg, mode, image.Point{}, onStatus, onFrame)`. The empty point delivers capture-size RGBA frames. For a preview, pass the view’s pixel bounds to reduce frame copies and memory use. Hand frames to the UI through a latest-frame slot or bounded channel. Send session commands outside callbacks and release shared UI locks before sending.
 4. While the app awaits permission, the session can report `Loading`. Handle `Failed` in the status callback. Test `errors.Is(ntcamera.StatusError(status), ntcamera.ErrPermissionDenied)` to identify a refusal.
 5. Pause when the app enters the background. Call `Play` when the user resumes capture and `Close` when the session ends. An interrupted session can temporarily stop delivering frames. If the session reports `Failed`, reopen the selected mode with `Reconfigure`. After a pause, call `Play` to resume. See [Session controls](../sessions/).
 
-Native frames use capture coordinates. The backend applies no display rotation or selfie mirroring and exposes only the camera ID and name. Apply any portrait rotation or front-camera mirror in the preview. On iPadOS 17 and later discovery also requests external cameras.
+Native frames use capture coordinates. The backend applies no display rotation or selfie mirroring. Apply any portrait rotation or front-camera mirror in the preview.
 
 ## Sign and distribute the app
 
