@@ -5,21 +5,63 @@ import "errors"
 
 // RGBA samples a validated camera buffer into a box, preserving the aspect ratio.
 func RGBA(src []byte, width, height, stride, boxW, boxH int) ([]byte, int, int, error) {
-	w, h := min(boxW, width), min(boxH, height)
+	return Turned(src, width, height, stride, boxW, boxH, 0)
+}
+
+// Turned samples a validated camera buffer turned clockwise by the given
+// number of quarter turns, then fits the turned picture into the box,
+// preserving its aspect ratio and never enlarging it. One or three turns
+// swap the picture's width and height.
+func Turned(src []byte, width, height, stride, boxW, boxH, turns int) ([]byte, int, int, error) {
+	if turns < 0 {
+		return nil, 0, 0, errors.New("invalid turn")
+	}
+	turns %= 4
+	pw, ph := width, height
+	if turns%2 == 1 {
+		pw, ph = height, width
+	}
+	w, h := min(boxW, pw), min(boxH, ph)
 	if w < 1 || h < 1 {
 		return nil, 0, 0, errors.New("invalid output size")
 	}
-	if w*height > h*width {
-		w = max(1, h*width/height)
+	if w*ph > h*pw {
+		w = max(1, h*pw/ph)
 	} else {
-		h = max(1, w*height/width)
+		h = max(1, w*ph/pw)
+	}
+	// The source offset of turned pixel (px, py) is row(py) + column(px).
+	row := func(py int) int {
+		switch turns {
+		case 1:
+			return 4 * py
+		case 2:
+			return (height - 1 - py) * stride
+		case 3:
+			return 4 * (width - 1 - py)
+		}
+		return py * stride
+	}
+	columns := make([]int, w)
+	for x := range columns {
+		px := x * pw / w
+		switch turns {
+		case 1:
+			columns[x] = (height - 1 - px) * stride
+		case 2:
+			columns[x] = 4 * (width - 1 - px)
+		case 3:
+			columns[x] = px * stride
+		default:
+			columns[x] = 4 * px
+		}
 	}
 	pix := make([]byte, w*h*4)
 	for y := range h {
-		row := y * height / h * stride
-		for x := range w {
-			i, j := row+4*(x*width/w), 4*(y*w+x)
-			pix[j], pix[j+1], pix[j+2], pix[j+3] = src[i+2], src[i+1], src[i], 255
+		base, out := row(y*ph/h), pix[4*y*w:4*(y+1)*w]
+		for x, column := range columns {
+			s, o := src[base+column:base+column+3], out[4*x:4*x+4]
+			o[0], o[1], o[2], o[3] = s[2], s[1], s[0], 255
 		}
 	}
 	return pix, w, h, nil
