@@ -14,7 +14,7 @@ import (
 	"nimbleterminal.dev/ntmediabox"
 )
 
-func startHelper(_ WorkerConfig, mode Mode, onStatus func(ntmediabox.Status), onFrame func(ntmediabox.Frame)) (*ntmediabox.Client, error) {
+func startHelper(_ WorkerConfig, mode Mode, opts captureOptions, onStatus func(ntmediabox.Status), onFrame func(ntmediabox.Frame)) (*ntmediabox.Client, error) {
 	if mode.Format != "BGRA" {
 		return nil, errors.New("ntcamera: iOS capture requires BGRA")
 	}
@@ -42,6 +42,7 @@ func startHelper(_ WorkerConfig, mode Mode, onStatus func(ntmediabox.Status), on
 		defer close(done)
 		defer backend.Close()
 		camera := newAVCamera(mode.Device)
+		camera.upright = opts.upright
 		defer camera.destroy()
 		serve(backend, mode.Device, camera)
 	}()

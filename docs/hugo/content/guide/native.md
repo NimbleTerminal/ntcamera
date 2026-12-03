@@ -74,6 +74,8 @@ if err != nil {
 defer session.Close()
 ```
 
+`StartSessionWithOptions` takes the box as `SessionOptions.Output`, with two more options. `Mirror` flips every frame left to right, on every platform. `Upright` turns iOS and iPadOS frames upright for the interface. Desktop cameras deliver upright frames already. See [iOS and iPadOS](../ios/#upright-and-mirrored-frames).
+
 Three things to know about the callbacks:
 
 - **They run on the connection's reader goroutine and must not block.** Hand frames to the rest of the program through a channel that holds one, or a slot that keeps the latest.

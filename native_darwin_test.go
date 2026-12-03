@@ -20,7 +20,7 @@ func TestMacWorkerPaused(t *testing.T) {
 	}
 	mode := Mode{"default", "BGRA", 640, 480}
 	statuses := make(chan ntmediabox.Status, 4)
-	c, err := startHelper(WorkerConfig{WorkerPath: worker}, mode, func(s ntmediabox.Status) { statuses <- s }, nil)
+	c, err := startHelper(WorkerConfig{WorkerPath: worker}, mode, captureOptions{}, func(s ntmediabox.Status) { statuses <- s }, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

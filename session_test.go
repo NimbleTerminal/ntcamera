@@ -154,12 +154,19 @@ func TestInvalidPreviewBounds(t *testing.T) {
 // mode on it, as StartSession does after launching the helper.
 func pipeSession(t *testing.T, cam capture, mode Mode) (*Session, <-chan ntmediabox.Status) {
 	t.Helper()
+	return pipeSessionWith(t, cam, mode, SessionOptions{}, func(ntmediabox.Frame) {})
+}
+
+// pipeSessionWith is pipeSession with options and a frame callback, wired
+// as StartSessionWithOptions wires them.
+func pipeSessionWith(t *testing.T, cam capture, mode Mode, opts SessionOptions, onFrame func(ntmediabox.Frame)) (*Session, <-chan ntmediabox.Status) {
+	t.Helper()
 	host, worker := net.Pipe()
 	done := make(chan struct{})
 	go func() { defer close(done); defer worker.Close(); _ = serve(worker, mode.Device, cam) }()
 	statuses := make(chan ntmediabox.Status, 64)
 	session := newSession(mode)
-	session.client = ntmediabox.NewClientWithGen(host, session.observe(func(s ntmediabox.Status) { statuses <- s }), func(ntmediabox.Frame) {})
+	session.client = ntmediabox.NewClientWithGen(host, session.observe(func(s ntmediabox.Status) { statuses <- s }), opts.frames(onFrame))
 	t.Cleanup(func() { session.Close(); <-done })
 	req, err := mode.OpenRequest(true)
 	if err != nil {

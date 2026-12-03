@@ -8,7 +8,7 @@ import (
 	"nimbleterminal.dev/ntmediabox"
 )
 
-func startHelper(cfg WorkerConfig, mode Mode, onStatus func(ntmediabox.Status), onFrame func(ntmediabox.Frame)) (*ntmediabox.Client, error) {
+func startHelper(cfg WorkerConfig, mode Mode, _ captureOptions, onStatus func(ntmediabox.Status), onFrame func(ntmediabox.Frame)) (*ntmediabox.Client, error) {
 	if mode.Format != "BGRA" {
 		return nil, errors.New("ntcamera: macOS capture requires BGRA")
 	}

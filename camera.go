@@ -97,7 +97,7 @@ func parseMode(req ntmediabox.OpenRequest, device string) (Mode, error) {
 // onStatus. Callbacks run on the client reader goroutine and must not block.
 // Close the returned client to release capture resources.
 func Start(cfg WorkerConfig, mode Mode, onStatus func(ntmediabox.Status), onFrame func(ntmediabox.Frame)) (*ntmediabox.Client, error) {
-	return startClient(cfg, mode, image.Pt(mode.Width, mode.Height), onStatus, onFrame)
+	return startClient(cfg, mode, image.Pt(mode.Width, mode.Height), captureOptions{}, onStatus, onFrame)
 }
 
 // Session controls one native camera. Its device and backend are fixed for its lifetime.
@@ -118,11 +118,66 @@ type Session struct {
 // frame to output (pixels). An empty point uses capture size. As with Start,
 // mode negotiation is asynchronous and callbacks must return promptly.
 func StartSession(cfg WorkerConfig, mode Mode, output image.Point, onStatus func(ntmediabox.Status), onFrame func(ntmediabox.Frame)) (*Session, error) {
-	if output == (image.Point{}) {
-		output = image.Pt(mode.Width, mode.Height)
+	return StartSessionWithOptions(cfg, mode, SessionOptions{Output: output}, onStatus, onFrame)
+}
+
+// SessionOptions shape the frames a session delivers. The zero value
+// delivers them as StartSession does.
+type SessionOptions struct {
+	// Output bounds the very first output frame, as StartSession's output
+	// argument does. An empty point uses capture size, or with Upright a
+	// square whose side is the capture size's longer side, so a turned
+	// frame arrives whole. Pass a square to bound the longer side of an
+	// upright frame whichever way it is turned.
+	Output image.Point
+	// Upright turns each frame on iOS and iPadOS so that it is upright for
+	// the app's interface orientation at the moment the frame was taken. A
+	// front or back camera's frame is then portrait in a portrait interface
+	// and landscape in a landscape one, and its size changes when the
+	// interface turns. An external camera's frames are left as the camera
+	// gives them. Other platforms deliver frames as the camera gives them,
+	// which for a desktop camera is upright. Upright does not mirror.
+	Upright bool
+	// Mirror flips every frame left to right, after Upright turns it, as a
+	// mirror shows a face. Set it for a camera whose Device.Position is
+	// PositionFront. It applies on every platform.
+	Mirror bool
+}
+
+func (o SessionOptions) output(mode Mode) image.Point {
+	switch {
+	case o.Output != (image.Point{}):
+		return o.Output
+	case o.Upright:
+		side := max(mode.Width, mode.Height)
+		return image.Pt(side, side)
 	}
+	return image.Pt(mode.Width, mode.Height)
+}
+
+// frames wraps onFrame with what the host does to each frame.
+func (o SessionOptions) frames(onFrame func(ntmediabox.Frame)) func(ntmediabox.Frame) {
+	if !o.Mirror || onFrame == nil {
+		return onFrame
+	}
+	return func(f ntmediabox.Frame) {
+		if f.Image != nil {
+			mirrorRGBA(f.Image)
+		}
+		onFrame(f)
+	}
+}
+
+// captureOptions are what the backend applies while sampling a frame.
+type captureOptions struct {
+	upright bool
+}
+
+// StartSessionWithOptions is StartSession with options for the delivered
+// frames. See SessionOptions.
+func StartSessionWithOptions(cfg WorkerConfig, mode Mode, opts SessionOptions, onStatus func(ntmediabox.Status), onFrame func(ntmediabox.Frame)) (*Session, error) {
 	s := newSession(mode)
-	client, err := startClient(cfg, mode, output, s.observe(onStatus), onFrame)
+	client, err := startClient(cfg, mode, opts.output(mode), captureOptions{upright: opts.Upright}, s.observe(onStatus), opts.frames(onFrame))
 	if err != nil {
 		return nil, err
 	}
@@ -272,7 +327,7 @@ func (s *Session) command(stopped bool, send func() error) error {
 // Resize changes the bounding box for delivered frames.
 func (s *Session) Resize(w, h int) error { return s.client.Resize(w, h) }
 
-func startClient(cfg WorkerConfig, mode Mode, output image.Point, onStatus func(ntmediabox.Status), onFrame func(ntmediabox.Frame)) (*ntmediabox.Client, error) {
+func startClient(cfg WorkerConfig, mode Mode, output image.Point, opts captureOptions, onStatus func(ntmediabox.Status), onFrame func(ntmediabox.Frame)) (*ntmediabox.Client, error) {
 	req, err := mode.OpenRequest(true)
 	if err != nil {
 		return nil, err
@@ -280,7 +335,7 @@ func startClient(cfg WorkerConfig, mode Mode, output image.Point, onStatus func(
 	if output.X < 1 || output.Y < 1 || output.X > ntmediabox.MaxFrameSide || output.Y > ntmediabox.MaxFrameSide {
 		return nil, errors.New("ntcamera: invalid output dimensions")
 	}
-	client, err := startHelper(cfg, mode, onStatus, onFrame)
+	client, err := startHelper(cfg, mode, opts, onStatus, onFrame)
 	if err != nil {
 		return nil, err
 	}

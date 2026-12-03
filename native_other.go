@@ -4,7 +4,7 @@ package ntcamera
 
 import "nimbleterminal.dev/ntmediabox"
 
-func startHelper(WorkerConfig, Mode, func(ntmediabox.Status), func(ntmediabox.Frame)) (*ntmediabox.Client, error) {
+func startHelper(WorkerConfig, Mode, captureOptions, func(ntmediabox.Status), func(ntmediabox.Frame)) (*ntmediabox.Client, error) {
 	return nil, ErrUnsupported
 }
 

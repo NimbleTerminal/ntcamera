@@ -43,7 +43,37 @@ For live capture, the containing app supplies a foreground UIKit or SwiftUI life
 4. To ask for the camera while the app loads, call `ntcamera.RequestPermission(ctx)` before starting the session. It shows the system prompt only if the user has not been asked, waits for the answer and never starts capture, so the later `StartSession` shows no prompt. `ntcamera.CameraPermission()` reads the answer without prompting. See [Asking before the camera is needed](../permissions/#asking-before-the-camera-is-needed). Without that step, the first capture asks, and the session reports `Loading` while it waits. Handle `Failed` in the status callback. Test `errors.Is(ntcamera.StatusError(status), ntcamera.ErrPermissionDenied)` to identify a refusal or a restricted camera.
 5. Pause when the app enters the background. Call `Play` when the user resumes capture and `Close` when the session ends. An interrupted session can temporarily stop delivering frames. If the session reports `Failed`, reopen the selected mode with `Reconfigure`. After a pause, call `Play` to resume. See [Session controls](../sessions/).
 
-Native frames use capture coordinates. The backend applies no display rotation or selfie mirroring. Apply any portrait rotation or front-camera mirror in the preview.
+## Upright and mirrored frames
+
+By default a frame arrives as the camera's sensor gives it: landscape, and on an upright phone or tablet turned a quarter from the picture you would show. To have frames delivered upright and, for the front camera, mirrored, start the session with options:
+
+```go
+devices, err := ntcamera.ListDevices()
+front, ok := ntcamera.FindDevice(devices, ntcamera.PositionFront)
+// ListModes and ChooseMode for front.ID as above, then:
+session, err := ntcamera.StartSessionWithOptions(ntcamera.WorkerConfig{}, mode, ntcamera.SessionOptions{
+	Output:  image.Pt(1280, 1280), // bounds the longer side, whichever way the frame turns
+	Upright: true,
+	Mirror:  front.Position == ntcamera.PositionFront,
+}, onStatus, onFrame)
+```
+
+- **`Upright`** turns each frame so it is upright for the app's interface orientation at the moment the frame was taken. The turn is applied while the frame is sampled, so a frame and its turn always agree. A frame's size tells which way it is: portrait in a portrait interface, landscape in a landscape one. Its width and height swap when the interface turns, so size a texture from each frame.
+- **`Mirror`** flips every frame left to right after it is turned, as a mirror shows a face. Set it for a front camera.
+- **`Output`** bounds the frame as `StartSession`'s box does. A turned frame must fit the box, so pass a square to bound the longer side whichever way the frame turns. An empty `Output` with `Upright` is a square whose side is the capture size's longer side, so frames arrive whole.
+
+The interface orientation is the foreground window scene's, read on the main queue without blocking capture. A frame can be sampled with the previous orientation for up to one frame after the interface turns. When the app has no window scene yet, frames are turned as for portrait.
+
+| Interface orientation | Back camera | Front camera |
+| --- | --- | --- |
+| Portrait | 1 quarter turn clockwise | 1 quarter turn clockwise |
+| Landscape right (top of the device on the left) | none | half turn |
+| Landscape left (top of the device on the right) | half turn | none |
+| Portrait upside down | 3 quarter turns clockwise | 3 quarter turns clockwise |
+
+The table follows Apple's image orientations for the back and front cameras, before mirroring. External cameras are left as they are, since they do not turn with the screen. An iPad whose front camera sits on its long edge is expected to follow the same table, but this is to be checked on a device: see [Hardware verification](#hardware-verification).
+
+On a 1080p frame, turning costs nothing measurable over the plain conversion on an M-series Mac, about 4 ms either way. Mirroring is a second pass over the delivered frame on the host.
 
 ## Sign and distribute the app
 

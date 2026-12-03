@@ -1,10 +1,14 @@
 import AVFoundation
 import Foundation
+#if os(iOS)
+import UIKit
+#endif
 
 // Go serializes session operations. Only the sample delegate runs concurrently.
 private final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     let selector: String
     var selectedID: String?
+    var position: Int32 = 0
     private var requestedPermission = false
     var session: AVCaptureSession?
     private let samples = DispatchQueue(label: "dev.nimbleterminal.camera.samples")
@@ -37,6 +41,7 @@ private final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
         }
         guard let camera, camera.hasMediaType(.video) else { return 3 }
         selectedID = camera.uniqueID
+        position = positionCode(camera)
         guard let format = camera.formats.first(where: {
             let size = CMVideoFormatDescriptionGetDimensions($0.formatDescription)
             return size.width == width && size.height == height
@@ -199,23 +204,85 @@ public func requestAccess() {
     AVCaptureDevice.requestAccess(for: .video) { _ in }
 }
 
-// Where a camera points, as Go's Position names it. A camera that is not part
-// of the device counts as external whatever position it reports.
-private func position(_ camera: AVCaptureDevice) -> String {
+// Where a camera points, numbered as Go's Position constants: 0 unknown,
+// 1 front, 2 back, 3 external. A camera that is not part of the device counts
+// as external whatever position it reports.
+private func positionCode(_ camera: AVCaptureDevice) -> Int32 {
 #if os(iOS)
-    if #available(iOS 17.0, *), camera.deviceType == .external { return "external" }
+    if #available(iOS 17.0, *), camera.deviceType == .external { return 3 }
 #else
     if #available(macOS 14.0, *) {
-        if camera.deviceType == .external || camera.deviceType == .continuityCamera { return "external" }
+        if camera.deviceType == .external || camera.deviceType == .continuityCamera { return 3 }
     } else if camera.deviceType == .externalUnknown {
-        return "external"
+        return 3
     }
 #endif
     switch camera.position {
-    case .front: return "front"
-    case .back: return "back"
-    default: return ""
+    case .front: return 1
+    case .back: return 2
+    default: return 0
     }
+}
+
+private let positionNames = ["", "front", "back", "external"]
+
+// The started camera's position code, or 0 before a start.
+@_cdecl("ntcam_position")
+public func cameraPosition(_ ptr: UnsafeMutableRawPointer) -> Int32 {
+    camera(ptr).position
+}
+
+#if os(iOS)
+// The app's interface orientation as a UIInterfaceOrientation raw value, 0
+// while unknown. UIKit is read only on the main queue. A reader on another
+// thread gets the last value read and queues a fresh read, so capture never
+// waits for the main thread and cannot deadlock with it.
+private final class InterfaceOrientation {
+    static let shared = InterfaceOrientation()
+    private let lock = NSLock()
+    private var value = 0
+    private var pending = false
+
+    func current() -> Int {
+        lock.lock()
+        let value = self.value
+        let schedule = !pending
+        pending = true
+        lock.unlock()
+        if schedule {
+            DispatchQueue.main.async { self.refresh() }
+        }
+        return value
+    }
+
+    private func refresh() {
+        let value = Self.read()
+        lock.lock()
+        self.value = value
+        pending = false
+        lock.unlock()
+    }
+
+    // The foreground scene's orientation. A process that is not an app,
+    // such as a bare test binary, has no shared application.
+    private static func read() -> Int {
+        guard let app = UIApplication.value(forKey: "sharedApplication") as? UIApplication else { return 0 }
+        let scenes = app.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = scenes.first { $0.activationState == .foregroundActive }
+            ?? scenes.first { $0.activationState == .foregroundInactive }
+            ?? scenes.first
+        return scene?.effectiveGeometry.interfaceOrientation.rawValue ?? 0
+    }
+}
+#endif
+
+@_cdecl("ntcam_interface_orientation")
+public func interfaceOrientation() -> Int32 {
+#if os(iOS)
+    Int32(InterfaceOrientation.shared.current())
+#else
+    0
+#endif
 }
 
 // A nil selector lists devices. A supplied selector lists its unique sizes.
@@ -259,7 +326,7 @@ public func discover(_ selector: UnsafePointer<CChar>?) -> UnsafeMutablePointer<
                 .devices.enumerated()
                 .sorted { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }
                 .map(\.element)
-            reply = ["Devices": cameras.map { ["ID": $0.uniqueID, "Name": $0.localizedName, "Position": position($0)] }]
+            reply = ["Devices": cameras.map { ["ID": $0.uniqueID, "Name": $0.localizedName, "Position": positionNames[Int(positionCode($0))]] }]
         }
         guard let json = try? JSONSerialization.data(withJSONObject: reply),
               let string = String(data: json, encoding: .utf8) else { return nil }

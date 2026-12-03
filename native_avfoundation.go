@@ -4,6 +4,7 @@ package ntcamera
 
 /*
 #cgo LDFLAGS: -lNTCameraCapture -L/usr/lib/swift -framework AVFoundation -framework CoreMedia -framework CoreVideo -framework Foundation
+#cgo ios LDFLAGS: -framework UIKit
 #include <stdint.h>
 #include <stdlib.h>
 char *ntcam_discover(const char *id);
@@ -16,6 +17,8 @@ void *ntcam_take(void *cam, int32_t width, int32_t height, const void **pixels, 
 void ntcam_return(void *buffer);
 int32_t ntcam_authorization(void);
 void ntcam_request_access(void);
+int32_t ntcam_position(void *cam);
+int32_t ntcam_interface_orientation(void);
 */
 import "C"
 
@@ -33,6 +36,11 @@ type avCamera struct {
 	ptr                unsafe.Pointer
 	width, height      int
 	permissionDeadline time.Time
+
+	// upright turns each frame for the interface orientation of the
+	// moment it is sampled. position is the started camera's.
+	upright  bool
+	position Position
 }
 
 func newAVCamera(device string) *avCamera {
@@ -51,6 +59,7 @@ func (c *avCamera) Start(format string, width, height int) error {
 	case 0:
 		c.permissionDeadline = time.Time{}
 		c.width, c.height = width, height
+		c.position = Position(C.ntcam_position(c.ptr))
 		return nil
 	case 1:
 		if c.permissionDeadline.IsZero() {
@@ -89,7 +98,11 @@ func (c *avCamera) Frame(boxW, boxH int) ([]byte, int, int, error) {
 		return nil, 0, 0, errors.New("invalid camera row stride")
 	}
 	src := unsafe.Slice((*byte)(data), int(stride)*c.height)
-	return avfoundation.RGBA(src, c.width, c.height, int(stride), boxW, boxH)
+	turns := 0
+	if c.upright {
+		turns = uprightTurns(c.position, interfaceOrientation(C.ntcam_interface_orientation()))
+	}
+	return avfoundation.Turned(src, c.width, c.height, int(stride), boxW, boxH, turns)
 }
 
 func discoverAV(device string) (string, error) {
