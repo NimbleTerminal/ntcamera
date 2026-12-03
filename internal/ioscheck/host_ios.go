@@ -14,6 +14,10 @@ void clearCameraFrame(void);
 int cameraCheckInterfaceOrientation(void);
 int cameraCheckHorizonAngle(const char *);
 int cameraCheckRunningSessions(void);
+int cameraCheckLastSessionRunning(void);
+void cameraCheckConnection(int *, int *, int *);
+int cameraCheckInterrupted(void);
+int cameraCheckInterruptions(void);
 */
 import "C"
 
@@ -31,6 +35,7 @@ var active = make(chan struct{})
 var background = make(chan struct{}, 1)
 var foreground = make(chan struct{}, 1)
 var events = make(chan Event, 256)
+var taps = make(chan string, 1)
 
 // Event is something the scene or AVFoundation reported, with when.
 type Event struct {
@@ -72,6 +77,21 @@ func cameraCheckForeground() {
 func cameraCheckSessionEvent(text *C.char) {
 	select {
 	case events <- Event{time.Now(), C.GoString(text)}:
+	default:
+	}
+}
+
+// A tap on the left or right half of the screen. A tap while one waits is
+// dropped.
+//
+//export cameraCheckTap
+func cameraCheckTap(side C.int) {
+	name := "left"
+	if side != 0 {
+		name = "right"
+	}
+	select {
+	case taps <- name:
 	default:
 	}
 }
@@ -121,3 +141,26 @@ func HorizonAngle(uniqueID string) (int, bool) {
 
 // RunningSessions counts capture sessions AVFoundation says are running.
 func RunningSessions() int { return int(C.cameraCheckRunningSessions()) }
+
+// LastSessionRunning asks the last capture session that started whether it
+// is running now. A session the capture code has dropped is not.
+func LastSessionRunning() bool { return C.cameraCheckLastSessionRunning() != 0 }
+
+// Connection is the last started session's video connection as
+// AVFoundation reports it: whether it is mirrored, whether it mirrors by
+// itself, and its rotation in degrees (-1 before iOS 17). ok is false
+// before a session starts.
+func Connection() (mirrored, adjusts bool, rotation int, ok bool) {
+	var m, a, r C.int
+	C.cameraCheckConnection(&m, &a, &r)
+	return m == 1, a == 1, int(r), m >= 0
+}
+
+// Interrupted says whether iOS has interrupted a capture session now, and
+// Interruptions how many times it has.
+func Interrupted() bool  { return C.cameraCheckInterrupted() != 0 }
+func Interruptions() int { return int(C.cameraCheckInterruptions()) }
+
+// Taps reports "left" or "right" for each tap on the screen. Drain it
+// before asking the person to tap.
+func Taps() <-chan string { return taps }

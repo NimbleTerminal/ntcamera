@@ -15,6 +15,7 @@ import (
 
 // Exercise the Swift discovery bridge without requesting camera permission.
 func TestIOSDiscovery(t *testing.T) {
+	permission, _ := CameraPermission()
 	devices, err := ListDevices()
 	if err != nil {
 		t.Fatal(err)
@@ -22,6 +23,12 @@ func TestIOSDiscovery(t *testing.T) {
 	for _, d := range devices {
 		t.Logf("camera %q: %v", d.Name, d.Position)
 	}
+	// Every iPhone and iPad has a camera. Run with the permission not asked
+	// to show that discovery lists them before the user is asked.
+	if len(devices) == 0 && !inSimulator() {
+		t.Fatalf("no cameras listed on a device, with camera permission %v", permission)
+	}
+	t.Logf("%d cameras listed with camera permission %v", len(devices), permission)
 	if front, ok := FindDevice(devices, PositionFront); ok {
 		t.Logf("front camera: %q", front.Name)
 	}
@@ -334,4 +341,10 @@ func TestIOSWithoutCamera(t *testing.T) {
 	if after, _ := CameraPermission(); after != permission {
 		t.Fatalf("permission changed from %v to %v", permission, after)
 	}
+}
+
+// inSimulator reports a run in the iOS Simulator, which has no camera. The
+// Simulator runner says so, and the Simulator names its device.
+func inSimulator() bool {
+	return os.Getenv("NTCAMERA_CHECK_SIMULATOR") == "1" || os.Getenv("SIMULATOR_UDID") != ""
 }

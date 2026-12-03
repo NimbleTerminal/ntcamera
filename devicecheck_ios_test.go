@@ -117,15 +117,22 @@ func TestIOSInterfaceOrientationKnown(t *testing.T) {
 	t.Logf("interface orientation %d", want)
 }
 
-// liveSession starts an upright session on d and shows its frames. It fails
-// the test on a failed status.
+// liveSession is a session that shows its frames and records each status
+// with whether the capture session was running when it arrived.
 type liveSession struct {
 	*Session
 	mode     Mode
 	latest   atomic.Pointer[ntmediabox.Frame]
 	frames   atomic.Int64
 	failures chan error
-	states   chan ntmediabox.Status
+	reports  chan statusReport
+}
+
+// statusReport is a status and whether AVFoundation's capture session was
+// running at the moment the status reached the host.
+type statusReport struct {
+	ntmediabox.Status
+	running bool
 }
 
 func startLive(t *testing.T, ctx context.Context, id string, opts SessionOptions, target image.Point) *liveSession {
@@ -138,10 +145,10 @@ func startLive(t *testing.T, ctx context.Context, id string, opts SessionOptions
 	if !ok {
 		t.Fatal("no supported camera modes")
 	}
-	l := &liveSession{mode: mode, failures: make(chan error, 1), states: make(chan ntmediabox.Status, 64)}
+	l := &liveSession{mode: mode, failures: make(chan error, 1), reports: make(chan statusReport, 64)}
 	l.Session, err = StartSessionWithOptions(WorkerConfig{}, mode, opts, func(status ntmediabox.Status) {
 		select {
-		case l.states <- status:
+		case l.reports <- statusReport{status, ioscheck.LastSessionRunning()}:
 		default:
 		}
 		if err := StatusError(status); err != nil {
@@ -169,6 +176,43 @@ func startLive(t *testing.T, ctx context.Context, id string, opts SessionOptions
 // firstFrame leaves time to answer the permission prompt, which appears
 // with the first capture of a fresh install.
 const firstFrame = 90 * time.Second
+
+// newFrames waits up to limit for frames to arrive after the call.
+func (l *liveSession) newFrames(t *testing.T, ctx context.Context, limit time.Duration) bool {
+	t.Helper()
+	before := l.frames.Load()
+	deadline := time.After(limit)
+	for l.frames.Load() == before {
+		select {
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-deadline:
+			return false
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	return true
+}
+
+// checkConnection fails unless the started session's video connection
+// delivers the sensor's own buffer: not mirrored, not mirroring by itself,
+// and on iOS 17 and later not rotated. The turn table and Mirror rely on it.
+func checkConnection(t *testing.T) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	mirrored, adjusts, rotation, ok := ioscheck.Connection()
+	for !ok && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+		mirrored, adjusts, rotation, ok = ioscheck.Connection()
+	}
+	if !ok {
+		t.Fatal("no video connection reported for the started session")
+	}
+	t.Logf("video connection: mirrored %v, mirrors by itself %v, rotation %d", mirrored, adjusts, rotation)
+	if mirrored || adjusts || rotation > 0 {
+		t.Fatal("the video connection does not deliver the sensor's own buffer")
+	}
+}
 
 // waitFrame waits for a frame that passes ok.
 func (l *liveSession) waitFrame(t *testing.T, ctx context.Context, limit time.Duration, ok func(image.Point) bool) (image.Point, bool) {
@@ -222,6 +266,7 @@ func checkUpright(t *testing.T, d Device) {
 	if _, ok := l.waitFrame(t, ctx, firstFrame, func(image.Point) bool { return true }); !ok {
 		t.Fatal("no frame")
 	}
+	checkConnection(t)
 	look := "upright"
 	if mirror {
 		look = "upright and mirrored, like a mirror"
@@ -235,6 +280,7 @@ func checkUpright(t *testing.T, d Device) {
 		{"Turn the device so its top is on the right.", interfaceLandscapeLeft},
 		{"Turn the device back to portrait, watching the picture as it turns.", interfacePortrait},
 	}
+	handChecked := false
 	for _, step := range steps {
 		ioscheck.Display(fmt.Sprintf("%v camera: %s\nThe picture should look %s.", d.Position, step.text, look))
 		for interfaceOrientation(ioscheck.InterfaceOrientation()) != step.orientation {
@@ -267,15 +313,49 @@ func checkUpright(t *testing.T, d Device) {
 		}
 		t.Logf("interface %d: frame %dx%d after %v, %d frames since turning, %d quarter turns, coordinator %s",
 			step.orientation, size.X, size.Y, time.Since(turned).Round(time.Millisecond), l.frames.Load()-before, turns, coordinator)
+		if step.orientation == interfacePortrait && !handChecked {
+			handChecked = true
+			checkHand(t, ctx, d.Position)
+		}
 	}
 	if state := l.State(); state != ntmediabox.Playing {
 		t.Fatalf("state %v after the rotations", state)
 	}
 }
 
-// After Pause and after Stop the capture session is not running, by
-// AVFoundation's own notices. Log how long each takes, and give the person
-// time to see the camera indicator go out.
+// checkHand catches a mirrored or wrongly turned picture, which the rotation
+// coordinator cannot: it gives an angle, not a side. The person puts a hand
+// on their right and taps the side of the screen where it appears. Both
+// cameras should show it on the right: the back camera as others see the
+// scene, and the front camera, mirrored, as a mirror shows it.
+func checkHand(t *testing.T, ctx context.Context, position Position) {
+	t.Helper()
+	select {
+	case <-ioscheck.Taps():
+	default:
+	}
+	text := "Hold the device in your left hand and hold your right hand out in front of the camera, to the right."
+	if position == PositionFront {
+		text = "Raise your right hand beside your face."
+	}
+	ioscheck.Display(text + "\nThen tap the side of the screen where your hand appears in the picture.")
+	select {
+	case side := <-ioscheck.Taps():
+		t.Logf("%v camera: the right hand appears on the %s", position, side)
+		if side != "right" {
+			t.Errorf("%v camera: the right hand appears on the left; the picture is mirrored the wrong way", position)
+		}
+	case <-time.After(time.Minute):
+		t.Errorf("%v camera: no tap within a minute", position)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+}
+
+// After Pause and after Stop the capture session has stopped before the
+// status reaches the host: the session itself says it is not running when
+// the Paused or Idle status arrives. Log how long each takes, and give the
+// person time to see the camera indicator go out.
 func TestIOSStopsCapture(t *testing.T) {
 	if os.Getenv("NTCAMERA_TEST_CAMERA") != "1" {
 		t.Skip("requires a physical camera and user consent")
@@ -286,38 +366,42 @@ func TestIOSStopsCapture(t *testing.T) {
 	if _, ok := l.waitFrame(t, ctx, firstFrame, func(image.Point) bool { return true }); !ok {
 		t.Fatal("no frame")
 	}
-	if n := ioscheck.RunningSessions(); n != 1 {
-		t.Fatalf("%d capture sessions running while frames arrive", n)
+	checkConnection(t)
+	if n := ioscheck.RunningSessions(); n != 1 || !ioscheck.LastSessionRunning() {
+		t.Fatalf("while frames arrive: %d capture sessions running by AVFoundation's notices, the last one running %v", n, ioscheck.LastSessionRunning())
 	}
 	report := func(name string, want ntmediabox.State, call func() error) {
 		t.Helper()
+		for len(l.reports) > 0 {
+			<-l.reports
+		}
 		start := time.Now()
 		if err := call(); err != nil {
 			t.Fatal(err)
 		}
+		var r statusReport
+	wait:
 		for {
 			select {
-			case s := <-l.states:
-				if s.Gen != l.Gen() || s.State != want {
-					continue
+			case r = <-l.reports:
+				if r.Gen == l.Gen() && r.State == want {
+					break wait
 				}
 			case err := <-l.failures:
 				t.Fatal(err)
 			case <-ctx.Done():
 				t.Fatalf("%s: no %v status: %v", name, want, ctx.Err())
 			}
-			break
 		}
 		reported := time.Since(start)
-		running := ioscheck.RunningSessions()
-		for running != 0 && time.Since(start) < 2*time.Second {
+		if r.running {
+			t.Fatalf("%s: the capture session was still running when %v reached the host", name, want)
+		}
+		for ioscheck.RunningSessions() != 0 && time.Since(start) < 2*time.Second {
 			time.Sleep(5 * time.Millisecond)
-			running = ioscheck.RunningSessions()
 		}
-		if running != 0 {
-			t.Fatalf("%s: %d capture sessions still running 2 s later", name, running)
-		}
-		t.Logf("%s: %v reported after %v; AVFoundation had stopped by %v", name, want, reported.Round(time.Millisecond), time.Since(start).Round(time.Millisecond))
+		t.Logf("%s: %v reached the host after %v with the capture session already stopped; AVFoundation's stop notice by %v",
+			name, want, reported.Round(time.Millisecond), time.Since(start).Round(time.Millisecond))
 		ioscheck.ClearFrame()
 		ioscheck.Display(name + ": the camera indicator should go out within a few seconds.")
 		time.Sleep(4 * time.Second)
@@ -326,7 +410,7 @@ func TestIOSStopsCapture(t *testing.T) {
 	if err := l.Play(); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := l.waitFrame(t, ctx, 10*time.Second, func(image.Point) bool { return true }); !ok {
+	if !l.newFrames(t, ctx, 10*time.Second) {
 		t.Fatal("no frame after Play")
 	}
 	report("Stop", ntmediabox.Idle, l.Stop)
@@ -355,33 +439,47 @@ func TestIOSMultitasking(t *testing.T) {
 		{"Tap inside Camera Check.", 15 * time.Second},
 		{"Close the other app or make Camera Check full screen again.", 25 * time.Second},
 	}
+	start := ioscheck.Interruptions()
 	for i, step := range steps {
 		t.Logf("step %d: %s", i+1, step.text)
 		for left := step.wait; left > 0; left -= time.Second {
 			ioscheck.Display(fmt.Sprintf("Step %d of %d, %d s left:\n%s", i+1, len(steps), int(left/time.Second), step.text))
-			before := l.frames.Load()
+			before, count, wasInterrupted := l.frames.Load(), ioscheck.Interruptions(), ioscheck.Interrupted()
 			select {
 			case err := <-l.failures:
-				t.Logf("failed: %v", err)
+				t.Errorf("failed: %v", err)
 			case <-ctx.Done():
 				t.Fatal(ctx.Err())
 			case <-time.After(time.Second):
 			}
-			t.Logf("  state %v, %d frames in the last second, %d capture sessions running, interface %d",
-				l.State(), l.frames.Load()-before, ioscheck.RunningSessions(), ioscheck.InterfaceOrientation())
+			frames, state := l.frames.Load()-before, l.State()
+			t.Logf("  state %v, %d frames in the last second, interrupted %v, %d capture sessions running, interface %d",
+				state, frames, ioscheck.Interrupted(), ioscheck.RunningSessions(), ioscheck.InterfaceOrientation())
+			// The documented table: interrupted for the whole second, the
+			// session reads Playing and delivers no frames, bar one taken
+			// just before the interruption.
+			if wasInterrupted && ioscheck.Interrupted() && ioscheck.Interruptions() == count {
+				if state != ntmediabox.Playing {
+					t.Errorf("an interrupted session reads %v, not Playing", state)
+				}
+				if frames > 1 {
+					t.Errorf("an interrupted session delivered %d frames in a second", frames)
+				}
+			}
 		}
+	}
+	if ioscheck.Interruptions() == start {
+		t.Log("iOS did not interrupt capture during the steps, so the interruption rows were not exercised")
+	} else if ioscheck.Interrupted() {
+		t.Errorf("capture is still interrupted after the app was alone again; state %v", l.State())
 	}
 	ioscheck.Display("Checking that frames come back by themselves…")
-	if _, ok := l.waitFrame(t, ctx, 10*time.Second, func(image.Point) bool { return true }); ok {
-		before := l.frames.Load()
-		time.Sleep(time.Second)
-		if l.frames.Load() > before {
-			t.Logf("frames returned without Play; state %v", l.State())
-			return
-		}
+	if l.newFrames(t, ctx, 10*time.Second) {
+		t.Logf("frames returned without Play; state %v", l.State())
+		return
 	}
 	state, failure := l.State(), l.Failure()
-	t.Logf("no frames 10 s after the app was alone again; state %v, failure %v", state, failure)
+	t.Errorf("no frames 10 s after the app was alone again; state %v, failure %v", state, failure)
 	// A failed session needs its mode again; a paused one needs Play.
 	restart, how := l.Play, "Play"
 	if state == ntmediabox.Failed {
@@ -393,7 +491,7 @@ func TestIOSMultitasking(t *testing.T) {
 	if err := restart(); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := l.waitFrame(t, ctx, 10*time.Second, func(image.Point) bool { return true }); !ok {
+	if !l.newFrames(t, ctx, 10*time.Second) {
 		t.Fatalf("no frames after %s either", how)
 	}
 	t.Logf("frames returned after %s", how)

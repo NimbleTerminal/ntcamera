@@ -11,9 +11,9 @@ A `Session` controls one native camera for its lifetime. To use a different came
 
 | Call | Effect |
 | --- | --- |
-| `session.Pause()` | Stops capture and frees the capture buffers. The mode is kept. Once `Paused` is reported, the camera is off. |
+| `session.Pause()` | Stops capture and frees the capture buffers. The mode is kept. A `Paused` status sent in answer means the camera is off. See [State](#state). |
 | `session.Play()` | Starts capture again. |
-| `session.Stop()` | Unloads the mode. The worker keeps its camera for another request. Once `Idle` is reported, the camera is off. |
+| `session.Stop()` | Unloads the mode. The worker keeps its camera for another request. It starts a new generation, and `Idle` for it means the camera is off. |
 | `session.Resize(w, h)` | Changes the bounds on delivered frames. |
 | `session.Reconfigure(format, w, h)` | Selects another capture mode on the same camera. |
 | `session.Close()` | Ends the worker and releases the camera. |
@@ -43,7 +43,9 @@ Each request starts a new generation. Frames and statuses carry `Gen`, so discar
 | `Loading` | A request is in flight, or AVFoundation is waiting for the user to answer the permission prompt. |
 | `Failed` | Capture failed. `session.Failure()` says why. |
 
-`State` reads `Loading` from each new request until the worker answers, because the camera may be on in between. An indicator that treats `Loading` as possibly on is never wrong in the unsafe direction.
+`State` reads `Loading` from each new request until the worker answers, because the camera may be on in between. A new request is `StartSession`, `Reconfigure` or `Stop`, each of which starts a new generation. `Play` and `Pause` keep the generation. After `Play`, `State` keeps returning the last `Paused` until the worker reports `Playing`, and the camera may already be starting meanwhile. An indicator that treats `Loading`, and the moment after its own `Play`, as possibly on is never wrong in the unsafe direction.
+
+The worker sends a status only when the state changes. A `Play` followed quickly by `Pause` may produce no status at all: no `Playing`, and no new `Paused`. A `Paused` status answers a `Pause` when `Playing` was seen after the last `Play`. To be sure a pause has taken effect, use `Stop`: its `Idle` comes with a new generation. `Reconfigure` then loads the mode paused and `Play` starts it.
 
 ## Failures
 

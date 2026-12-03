@@ -89,12 +89,77 @@ int cameraCheckHorizonAngle(const char *uniqueID) {
 // the check does not take the capture code's word for it.
 static NSMutableSet<NSValue *> *runningSessions;
 static NSLock *sessionLock;
+// The last session that started, kept weakly: once the capture code drops
+// it, it is gone and cannot be running.
+static __weak AVCaptureSession *lastSession;
+// The last started session's video connection, as AVFoundation reports it.
+static int connectionMirrored = -1, connectionAdjusts = -1, connectionRotation = -1;
+static BOOL interrupted;
+static int interruptions;
 
 int cameraCheckRunningSessions(void) {
     [sessionLock lock];
     int count = (int)runningSessions.count;
     [sessionLock unlock];
     return count;
+}
+
+// Whether the last started session is running at this moment, asked of the
+// session itself.
+int cameraCheckLastSessionRunning(void) {
+    AVCaptureSession *session = lastSession;
+    return session != nil && session.isRunning;
+}
+
+// Whether the last started session's video connection is mirrored, whether
+// it mirrors by itself, and its rotation in degrees (-1 before iOS 17). All
+// -1 before a session starts.
+void cameraCheckConnection(int *mirrored, int *adjusts, int *rotation) {
+    [sessionLock lock];
+    *mirrored = connectionMirrored;
+    *adjusts = connectionAdjusts;
+    *rotation = connectionRotation;
+    [sessionLock unlock];
+}
+
+// Whether a capture session is interrupted now, and how many interruptions
+// there have been.
+int cameraCheckInterrupted(void) {
+    [sessionLock lock];
+    int now = interrupted;
+    [sessionLock unlock];
+    return now;
+}
+
+int cameraCheckInterruptions(void) {
+    [sessionLock lock];
+    int count = interruptions;
+    [sessionLock unlock];
+    return count;
+}
+
+static void recordConnection(AVCaptureSession *session) {
+    AVCaptureConnection *connection = nil;
+    for (AVCaptureOutput *output in session.outputs) {
+        if ([output isKindOfClass:AVCaptureVideoDataOutput.class]) {
+            connection = [output connectionWithMediaType:AVMediaTypeVideo];
+        }
+    }
+    int mirrored = -1, adjusts = -1, rotation = -1;
+    if (connection) {
+        mirrored = connection.isVideoMirrored;
+        adjusts = connection.automaticallyAdjustsVideoMirroring;
+        if (@available(iOS 17.0, *)) {
+            rotation = (int)lround(connection.videoRotationAngle);
+        }
+    }
+    [sessionLock lock];
+    connectionMirrored = mirrored;
+    connectionAdjusts = adjusts;
+    connectionRotation = rotation;
+    [sessionLock unlock];
+    cameraCheckSessionEvent((char *)[NSString stringWithFormat:@"video connection mirrored %d, mirrors by itself %d, rotation %d",
+                                     mirrored, adjusts, rotation].UTF8String);
 }
 
 static void sessionEvent(NSString *text) {
@@ -109,23 +174,34 @@ static void observeSessions(void) {
                     usingBlock:^(NSNotification *note) {
         [sessionLock lock];
         [runningSessions addObject:[NSValue valueWithNonretainedObject:note.object]];
+        interrupted = NO;
         [sessionLock unlock];
+        lastSession = note.object;
         sessionEvent(@"capture session started running");
+        recordConnection(note.object);
     }];
     [center addObserverForName:AVCaptureSessionDidStopRunningNotification object:nil queue:nil
                     usingBlock:^(NSNotification *note) {
         [sessionLock lock];
         [runningSessions removeObject:[NSValue valueWithNonretainedObject:note.object]];
+        interrupted = NO;
         [sessionLock unlock];
         sessionEvent(@"capture session stopped running");
     }];
     [center addObserverForName:AVCaptureSessionWasInterruptedNotification object:nil queue:nil
                     usingBlock:^(NSNotification *note) {
         NSNumber *reason = note.userInfo[AVCaptureSessionInterruptionReasonKey];
+        [sessionLock lock];
+        interrupted = YES;
+        interruptions++;
+        [sessionLock unlock];
         sessionEvent([NSString stringWithFormat:@"capture session interrupted, reason %ld", (long)reason.integerValue]);
     }];
     [center addObserverForName:AVCaptureSessionInterruptionEndedNotification object:nil queue:nil
                     usingBlock:^(NSNotification *note) {
+        [sessionLock lock];
+        interrupted = NO;
+        [sessionLock unlock];
         sessionEvent(@"capture session interruption ended");
     }];
     [center addObserverForName:AVCaptureSessionRuntimeErrorNotification object:nil queue:nil
@@ -138,6 +214,19 @@ static void observeSessions(void) {
 @interface CameraCheckScene : UIResponder <UIWindowSceneDelegate>
 @property(nonatomic, strong) UIWindow *window;
 @end
+
+// Reports which half of the screen the person tapped.
+@interface CameraCheckTaps : NSObject
+@end
+
+@implementation CameraCheckTaps
+- (void)tapped:(UITapGestureRecognizer *)tap {
+    CGFloat x = [tap locationInView:tap.view].x;
+    cameraCheckTap(x < tap.view.bounds.size.width / 2 ? 0 : 1);
+}
+@end
+
+static CameraCheckTaps *taps;
 
 @implementation CameraCheckScene
 - (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session
@@ -156,6 +245,8 @@ static void observeSessions(void) {
     stack.distribution = UIStackViewDistributionFillEqually;
     stack.backgroundColor = UIColor.systemBackgroundColor;
     controller.view = stack;
+    taps = [CameraCheckTaps new];
+    [stack addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:taps action:@selector(tapped:)]];
     self.window.rootViewController = controller;
     [self.window makeKeyAndVisible];
 }
