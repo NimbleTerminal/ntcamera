@@ -14,6 +14,11 @@ private final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
     private let samples = DispatchQueue(label: "dev.nimbleterminal.camera.samples")
     private let lock = NSLock()
     private var latest: CVPixelBuffer?
+    // The running session's last interruption reason, an
+    // AVCaptureSession.InterruptionReason raw value, or 0 once it ended.
+    // AVFoundation posts the notifications on its own threads; lock guards it.
+    private var interruptionReason = 0
+    private var observers: [NSObjectProtocol] = []
 
     init(_ selector: String) { self.selector = selector }
 
@@ -100,6 +105,7 @@ private final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
         // Ask for a fresh interface orientation while the session starts,
         // so the first upright frame need not wait long for it.
         InterfaceOrientation.shared.prime()
+        observeInterruptions(session)
 #endif
         session.startRunning()
         guard session.isRunning else {
@@ -107,6 +113,7 @@ private final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
             output.setSampleBufferDelegate(nil, queue: nil)
             session.stopRunning()
             samples.sync {}
+            stopObserving()
             return 5
         }
         self.session = session
@@ -122,9 +129,55 @@ private final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
             samples.sync {}
             self.session = nil
         }
+        stopObserving()
         lock.lock()
         latest = nil
         lock.unlock()
+    }
+
+#if os(iOS)
+    // Keeps the reason of the session's interruptions, which come only
+    // with the notification, until the interruption ends.
+    private func observeInterruptions(_ session: AVCaptureSession) {
+        let center = NotificationCenter.default
+        observers = [
+            center.addObserver(forName: AVCaptureSession.wasInterruptedNotification, object: session, queue: nil) { [weak self] note in
+                let reason = (note.userInfo?[AVCaptureSessionInterruptionReasonKey] as? NSNumber)?.intValue ?? 0
+                self?.setInterruption(reason == 0 ? -1 : reason)
+            },
+            center.addObserver(forName: AVCaptureSession.interruptionEndedNotification, object: session, queue: nil) { [weak self] _ in
+                self?.setInterruption(0)
+            },
+        ]
+    }
+#endif
+
+    private func stopObserving() {
+        for observer in observers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        observers = []
+        setInterruption(0)
+    }
+
+    private func setInterruption(_ reason: Int) {
+        lock.lock()
+        interruptionReason = reason
+        lock.unlock()
+    }
+
+    // Whether the running session is interrupted now, as an
+    // AVCaptureSession.InterruptionReason raw value: 0 when it is not, and
+    // -1 when it is but the notification with the reason has not arrived.
+    func interruption() -> Int32 {
+#if os(iOS)
+        guard let session, session.isInterrupted else { return 0 }
+        lock.lock()
+        defer { lock.unlock() }
+        return interruptionReason == 0 ? -1 : Int32(interruptionReason)
+#else
+        return 0
+#endif
     }
 
     func captureOutput(_ output: AVCaptureOutput, didOutput sample: CMSampleBuffer,
@@ -206,6 +259,14 @@ public func running(_ ptr: UnsafeMutableRawPointer) -> Int32 {
         return session.isRunning ? 1 : 0
 #endif
     }
+}
+
+// The running session's interruption: 0 for none, an
+// AVCaptureSession.InterruptionReason raw value, or -1 when the reason has
+// not arrived. Always 0 on macOS.
+@_cdecl("ntcam_interruption")
+public func interruption(_ ptr: UnsafeMutableRawPointer) -> Int32 {
+    autoreleasepool { camera(ptr).interruption() }
 }
 
 @_cdecl("ntcam_return")

@@ -150,14 +150,28 @@ iOS draws the camera indicator itself and turns it off a moment after the sessio
 
 iOS can take the camera from a session without the app asking. This happens when the app goes to the background, when another app uses the camera, and on an iPad when another app shares the screen in Split View, Slide Over or Stage Manager. AVFoundation calls this an interruption. Reading the code, a program sees this:
 
-| What happens | What the session reports |
-| --- | --- |
-| iOS interrupts the session | `Playing`, with no frames. No status change and no failure. |
-| The interruption ends | Frames return by themselves, without `Play`. |
-| The program called `Pause` meanwhile | `Paused`. Frames return only after `Play`. |
-| The session stops with an error instead | `Failed`, matching `ErrDeviceUnavailable`, with the text `the capture session stopped`. `Reconfigure` with the mode starts it again. |
+| What happens | What the session reports | `session.Interruption()` |
+| --- | --- | --- |
+| iOS interrupts the session | `Playing`, with no frames. No status change and no failure. | Why, within a thirtieth of a second: `InterruptedInBackground`, `InterruptedByAnotherApp`, `InterruptedByMultitasking`, `InterruptedBySystemPressure`, or `InterruptedOther` |
+| The interruption ends | Frames return by themselves, without `Play`. | `NotInterrupted` |
+| The program called `Pause` meanwhile | `Paused`. Frames return only after `Play`. | `NotInterrupted`, as for every session that is not `Playing` |
+| The session stops with an error instead | `Failed`, matching `ErrDeviceUnavailable`, with the text `the capture session stopped`. `Reconfigure` with the mode starts it again. | `NotInterrupted` |
 
-An interrupted session cannot yet be told apart from a camera that stopped sending frames. Watch for frames arriving if that matters. ntcamera does not turn on `AVCaptureSession.isMultitaskingCameraAccessEnabled`, so an iPad app beside another app loses the camera as described.
+`session.Interruption()` tells an interrupted session from a camera that is slow to send frames. Poll it with `session.State()`, for example from the UI tick, and show it:
+
+```go
+if session.State() == ntmediabox.Playing {
+	if why := session.Interruption(); why != ntcamera.NotInterrupted {
+		showBadge("Camera paused by the system: " + why.String())
+	}
+}
+```
+
+It is a reading, not an event: an interruption shorter than the time between two polls can pass unseen, and the frames that stop and return are what a program waits on. AVFoundation gives the reason only in its interruption notice, so the capture code keeps the reason from that notice and asks the session itself whether it is still interrupted. When the session is interrupted before the notice arrives, it reads `InterruptedOther`. An interruption for audio cannot happen, since nothing captures audio, and a reason newer than iOS 27 reads `InterruptedOther`. Other platforms, and the synthetic camera, always read `NotInterrupted`.
+
+By reading the code, a session started while iOS would interrupt it, as on an iPad beside another app, fails with `AVFoundation could not start the capture session` if AVFoundation reports it not running right after `startRunning`, rather than starting interrupted. That is not checked on a device. ntcamera does not turn on `AVCaptureSession.isMultitaskingCameraAccessEnabled`, so an iPad app beside another app loses the camera as described.
+
+The interruption reasons and their mapping are checked by unit tests, and a stand-in camera checks that a playing session reports what its camera says and that a paused or closed one reads `NotInterrupted`. That AVFoundation's notices reach `session.Interruption()` is not yet checked on a device: `--multitask` in Camera Check now fails if a session interrupted for a whole second reads `NotInterrupted`, or still reads interrupted once the interruption has ended.
 
 Checked on a device: on an iPhone the app paused when it went to the background, and frames stayed paused until `Play`. Not checked: an iPad's app switching, and Split View, Slide Over and Stage Manager. `--multitask` in Camera Check logs what a program sees through them.
 
@@ -237,7 +251,7 @@ Each option adds a check that needs a person holding the device:
 | --- | --- | --- |
 | `--app-switch` | When prompted, swipe Home, wait three seconds, and reopen Camera Check. | Background and foreground, and no frames before `Play`. |
 | `--rotation` | For the back camera and then the front, hold the device in portrait, then with its top on the left, then on the right, then in portrait again, as the screen says. Check that the picture looks upright, and mirrored for the front camera. In portrait, put your right hand where the screen says and tap the side of the screen where it appears. | The video connection's mirroring and rotation, which must be off and zero. For each pose, the frame's size, how long after the interface turned it came, the quarter turns applied, and AVFoundation's rotation coordinator angle. The side your hand appeared on, which must be the right for both cameras. The check fails if a frame has the wrong shape, the turn differs from the coordinator, or the hand is on the wrong side. The coordinator gives only an angle, so the tap is what catches a mirrored picture. |
-| `--multitask` | On an iPad, follow the four timed steps: another app beside or over Camera Check, the other app active, Camera Check active, Camera Check alone. | Each second, the session state, the frames received, whether capture is interrupted and the running capture sessions, with every scene and interruption event and its reason. The check fails if a session interrupted for a whole second reads anything but `Playing` or delivers more than one frame, if it fails, if capture is still interrupted at the end, or if frames do not come back by themselves within 10 seconds. If iOS never interrupts capture, it says so. |
+| `--multitask` | On an iPad, follow the four timed steps: another app beside or over Camera Check, the other app active, Camera Check active, Camera Check alone. | Each second, the session state, the frames received, whether capture is interrupted, what `session.Interruption()` reads and the running capture sessions, with every scene and interruption event and its reason. The check fails if a session interrupted for a whole second reads anything but `Playing`, delivers more than one frame or has `Interruption()` read `NotInterrupted`, if it fails, if capture is still interrupted at the end or `Interruption()` still reads interrupted, or if frames do not come back by themselves within 10 seconds. If iOS never interrupts capture, it says so. |
 | `--expect-permission denied` | First turn off the camera for Camera Check in Settings. Also `"not asked"`, `granted` or `restricted`. | The permission, that `RequestPermission` repeats it at once without a prompt, and what a refused session reports. Only `granted` also captures. |
 | `--expect-permission "not asked" --ask` | Delete Camera Check first, so it has not been asked. Answer the prompt within 30 seconds. | The prompt appears; the log shows your answer, or that `RequestPermission` gave up after 30 seconds. |
 

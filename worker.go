@@ -28,6 +28,10 @@ type decoder struct {
 	// asked for them. now is its clock, time.Now when nil.
 	gate frameGate
 	now  func() time.Time
+
+	// signals receives what the camera says beside the protocol, for a
+	// backend in the host's process; nil in a worker process.
+	signals *backendSignals
 }
 
 func serve(conn io.ReadWriter, device string, cam capture) error {
@@ -41,8 +45,22 @@ func serveWith(conn io.ReadWriter, device string, cam capture, opts captureOptio
 		if kind != cameraKind {
 			return nil, errors.New("ntcamera: unknown media kind")
 		}
-		return &decoder{device: device, camera: cam, gate: frameGate{interval: opts.frameInterval}}, nil
+		return &decoder{device: device, camera: cam, gate: frameGate{interval: opts.frameInterval}, signals: opts.signals}, nil
 	})
+}
+
+// publish tells the session whether the system has interrupted the camera.
+// Only a playing camera can be interrupted. Serve asks for a status each
+// tick, so the session learns of a change within a tick.
+func (d *decoder) publish() {
+	if d.signals == nil {
+		return
+	}
+	i := NotInterrupted
+	if r, ok := d.camera.(interrupter); ok && d.state == ntmediabox.Playing {
+		i = r.interruption()
+	}
+	d.signals.interruption.Store(int32(i))
 }
 
 func (d *decoder) clock() time.Time {
@@ -107,6 +125,7 @@ func (d *decoder) Pause() error {
 		return err
 	}
 	d.state = ntmediabox.Paused
+	d.publish()
 	return nil
 }
 
@@ -137,11 +156,13 @@ func (d *decoder) Status() (ntmediabox.Status, error) {
 	if d.state == ntmediabox.Loading {
 		err = d.start()
 	}
+	d.publish()
 	return ntmediabox.Status{State: d.state}, err
 }
 
 func (d *decoder) Unload() error {
 	d.mode, d.state = Mode{}, ntmediabox.Idle
+	defer d.publish()
 	if err := d.camera.Release(); err != nil {
 		d.state = ntmediabox.Failed
 		return err

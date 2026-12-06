@@ -113,6 +113,10 @@ type Session struct {
 	stopped  bool // the host last called Pause or Stop
 	status   ntmediabox.Status
 	reported bool
+
+	// signals is what a backend in this process reports beside the media
+	// protocol, such as an interruption.
+	signals *backendSignals
 }
 
 // StartSession selects an exact acquisition mode and bounds the very first output
@@ -186,6 +190,9 @@ type captureOptions struct {
 	// over the cap before sampling them; one in another process cannot be
 	// told, and the host drops them instead (see hostPaced).
 	frameInterval time.Duration
+	// signals receives what a backend in this process can report beside
+	// the media protocol. It is nil for Start.
+	signals *backendSignals
 }
 
 // helperFunc starts a backend for mode and returns the host's client.
@@ -203,7 +210,7 @@ func startSession(helper helperFunc, cfg WorkerConfig, mode Mode, opts SessionOp
 		return nil, err
 	}
 	s := newSession(mode)
-	capture := captureOptions{upright: opts.Upright, frameInterval: interval}
+	capture := captureOptions{upright: opts.Upright, frameInterval: interval, signals: s.signals}
 	client, err := startClient(helper, cfg, mode, opts.output(mode), capture, s.observe(onStatus), opts.frames(onFrame))
 	if err != nil {
 		return nil, err
@@ -213,7 +220,7 @@ func startSession(helper helperFunc, cfg WorkerConfig, mode Mode, opts SessionOp
 }
 
 func newSession(mode Mode) *Session {
-	return &Session{device: mode.Device, avfoundation: mode.Format == "BGRA"}
+	return &Session{device: mode.Device, avfoundation: mode.Format == "BGRA", signals: new(backendSignals)}
 }
 
 // observe wraps the caller's status callback so the session sees each report.

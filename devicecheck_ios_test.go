@@ -452,18 +452,21 @@ func TestIOSMultitasking(t *testing.T) {
 				t.Fatal(ctx.Err())
 			case <-time.After(time.Second):
 			}
-			frames, state := l.frames.Load()-before, l.State()
-			t.Logf("  state %v, %d frames in the last second, interrupted %v, %d capture sessions running, interface %d",
-				state, frames, ioscheck.Interrupted(), ioscheck.RunningSessions(), ioscheck.InterfaceOrientation())
+			frames, state, reported := l.frames.Load()-before, l.State(), l.Interruption()
+			t.Logf("  state %v, %d frames in the last second, interrupted %v, session.Interruption %q, %d capture sessions running, interface %d",
+				state, frames, ioscheck.Interrupted(), reported, ioscheck.RunningSessions(), ioscheck.InterfaceOrientation())
 			// The documented table: interrupted for the whole second, the
-			// session reads Playing and delivers no frames, bar one taken
-			// just before the interruption.
+			// session reads Playing, delivers no frames, bar one taken just
+			// before the interruption, and says it is interrupted.
 			if wasInterrupted && ioscheck.Interrupted() && ioscheck.Interruptions() == count {
 				if state != ntmediabox.Playing {
 					t.Errorf("an interrupted session reads %v, not Playing", state)
 				}
 				if frames > 1 {
 					t.Errorf("an interrupted session delivered %d frames in a second", frames)
+				}
+				if reported == NotInterrupted {
+					t.Error("session.Interruption reads not interrupted while AVFoundation says it is")
 				}
 			}
 		}
@@ -472,6 +475,8 @@ func TestIOSMultitasking(t *testing.T) {
 		t.Log("iOS did not interrupt capture during the steps, so the interruption rows were not exercised")
 	} else if ioscheck.Interrupted() {
 		t.Errorf("capture is still interrupted after the app was alone again; state %v", l.State())
+	} else if reported := l.Interruption(); reported != NotInterrupted {
+		t.Errorf("session.Interruption reads %q after the interruption ended", reported)
 	}
 	ioscheck.Display("Checking that frames come back by themselves…")
 	if l.newFrames(t, ctx, 10*time.Second) {

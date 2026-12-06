@@ -19,6 +19,7 @@ int32_t ntcam_authorization(void);
 void ntcam_request_access(void);
 int32_t ntcam_position(void *cam);
 int32_t ntcam_interface_orientation(void);
+int32_t ntcam_interruption(void *cam);
 */
 import "C"
 
@@ -112,6 +113,12 @@ func (c *avCamera) Frame(boxW, boxH int) ([]byte, int, int, error) {
 		return nil, 0, 0, nil
 	}
 	return c.sampler.Turned(src, c.width, c.height, int(stride), boxW, boxH, turns)
+}
+
+// interruption reads whether iOS has interrupted the capture session, and
+// why. Serve calls it on the goroutine that starts and stops the camera.
+func (c *avCamera) interruption() Interruption {
+	return avInterruption(int(C.ntcam_interruption(c.ptr)))
 }
 
 func discoverAV(device string) (string, error) {
