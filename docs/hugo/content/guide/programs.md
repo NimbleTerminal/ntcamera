@@ -62,7 +62,7 @@ Choose how frames are taken, and the page reports what each costs:
 - **Latest**, with the whole video picture or a whole `VideoFrame`, runs a render loop and uploads to a WebGPU texture. No pixels pass through Go.
 - **Latest: crop as a partial copy** uploads only the crop rectangle. It is there to check a browser: it kills the page in Safari 27.2 on an iPhone.
 
-The log records what the browser does to the stream: a track muting or ending, size changes, rotation, and the page being hidden. The page cannot see the permission prompt or the camera indicator, so it has buttons to record what you saw.
+The log records what the browser does to the stream: a track muting or ending, size changes, rotation, and the page being hidden. It also records the page's user activation as each **Request** and **Start** begins. The page cannot see the permission prompt or the camera indicator, so it has buttons to record what you saw.
 
 ### Serve it yourself
 

@@ -880,6 +880,120 @@ func TestFrameIntoGivesFramesPixels(t *testing.T) {
 	}
 }
 
+// tapFromTheEventLoop has JavaScript call handler from a task of its own,
+// as a browser calls a click handler, and records into the global named
+// after what check returns at the moment handler has returned to
+// JavaScript, before any later task runs.
+func tapFromTheEventLoop(t *testing.T, handler func(), check string) js.Value {
+	t.Helper()
+	tap := js.FuncOf(func(js.Value, []js.Value) any { handler(); return nil })
+	defer tap.Release()
+	done := make(chan struct{})
+	finished := js.FuncOf(func(js.Value, []js.Value) any { close(done); return nil })
+	defer finished.Release()
+	js.Global().Set("ntcameraTap", tap)
+	js.Global().Set("ntcameraFinished", finished)
+	js.Global().Call("eval", `setTimeout(() => {
+		globalThis.ntcameraTap();
+		globalThis.ntcameraAfterTap = (`+check+`)();
+		globalThis.ntcameraFinished();
+	}, 0)`)
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the tap never ran")
+	}
+	return js.Global().Get("ntcameraAfterTap")
+}
+
+// In Go's wasm runtime, a goroutine started from a js.FuncOf handler runs
+// until it waits, before control returns to JavaScript, unless what it
+// waits on needs the event loop, as a timer does.
+func TestAGoroutineFromAHandlerRunsBeforeJavaScriptContinues(t *testing.T) {
+	block := make(chan struct{})
+	defer close(block)
+	js.Global().Set("ntcameraStarted", false)
+	started := tapFromTheEventLoop(t, func() {
+		go func() {
+			js.Global().Set("ntcameraStarted", true)
+			<-block // a wait only another goroutine can end
+		}()
+	}, `() => globalThis.ntcameraStarted`)
+	if !started.Bool() {
+		t.Fatal("the goroutine had not run when the handler returned to JavaScript")
+	}
+	js.Global().Set("ntcameraSlept", false)
+	slept := tapFromTheEventLoop(t, func() {
+		go func() {
+			time.Sleep(time.Millisecond) // a timer needs the event loop
+			js.Global().Set("ntcameraSlept", true)
+		}()
+	}, `() => globalThis.ntcameraSlept`)
+	if slept.Bool() {
+		t.Fatal("a goroutine ran past a sleep before the handler returned to JavaScript")
+	}
+}
+
+// So go Request(…) and go Open(…) from a tap call getUserMedia inside the
+// tap's own task, while the tap's user activation is current.
+func TestRequestAndOpenAskBeforeATapReturns(t *testing.T) {
+	mock := installMock(false)
+	mock.Set("delay", true) // the browser has not answered yet
+	js.Global().Set("ntcameraMock", mock)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	requested := make(chan error, 1)
+	asked := tapFromTheEventLoop(t, func() {
+		go func() { requested <- Request(ctx, testOptions) }()
+	}, `() => globalThis.ntcameraMock.requests`)
+	if asked.Int() != 1 {
+		t.Fatalf("getUserMedia called %d times when the tap returned, want 1", asked.Int())
+	}
+	mock.Call("grant")
+	if err := <-requested; err != nil {
+		t.Fatal(err)
+	}
+	opened := make(chan error, 1)
+	asked = tapFromTheEventLoop(t, func() {
+		go func() {
+			c, err := Open(ctx, testOptions)
+			if err == nil {
+				c.Close()
+			}
+			opened <- err
+		}()
+	}, `() => globalThis.ntcameraMock.requests`)
+	if asked.Int() != 2 {
+		t.Fatalf("getUserMedia called %d times in all when the second tap returned, want 2", asked.Int())
+	}
+	mock.Call("grant")
+	if err := <-opened; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUserActivation(t *testing.T) {
+	installMock(false)
+	nav := js.Global().Get("navigator")
+	t.Cleanup(func() { nav.Set("userActivation", js.Undefined()) })
+	for _, c := range []struct {
+		value any
+		want  Activation
+	}{
+		{js.Undefined(), Activation{}},
+		{5, Activation{}},
+		{map[string]any{"isActive": true}, Activation{}},
+		{map[string]any{"isActive": true, "hasBeenActive": true}, Activation{Known: true, Active: true, HasBeenActive: true}},
+		{map[string]any{"isActive": false, "hasBeenActive": true}, Activation{Known: true, HasBeenActive: true}},
+		{map[string]any{"isActive": false, "hasBeenActive": false}, Activation{Known: true}},
+	} {
+		nav.Set("userActivation", c.value)
+		if got := UserActivation(); got != c.want {
+			t.Errorf("navigator.userActivation %v: %+v, want %+v", c.value, got, c.want)
+		}
+	}
+}
+
 func TestALostCameraCanBeResumed(t *testing.T) {
 	c, mock := openMock(t, false)
 	lost := mock.Get("stream")

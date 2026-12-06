@@ -3,6 +3,9 @@
 // Package browser captures video using the browser's camera permission model.
 // Open must run in a goroutine when called from a syscall/js event handler so
 // the browser event loop can deliver the permission and playback promises.
+// Go's wasm runtime runs such a goroutine until it waits, before the handler
+// returns to the browser, so go Open(…) from a click asks for the camera
+// within the click, as a JavaScript handler would.
 //
 // Frame polls for the newest picture. Next waits for each frame the browser
 // presents and reports when it was captured, where the browser says.
@@ -443,7 +446,10 @@ func (opts Options) constraints() map[string]any {
 //
 // A browser that does not store the grant keeps it for the life of the page
 // only, so call Request and Open in the same page load. Like Open, call it in
-// a goroutine from a user-initiated action.
+// a goroutine from a user-initiated action: started with go from a syscall/js
+// event handler, it asks the browser before the handler returns.
+//
+// Request does not check the page's user activation; see UserActivation.
 func Request(ctx context.Context, opts Options) (err error) {
 	defer catchJS(&err)
 	if err := ctx.Err(); err != nil {
@@ -459,6 +465,51 @@ func Request(ctx context.Context, opts Options) (err error) {
 	}
 	stopTracks(stream)
 	return nil
+}
+
+// Activation is the page's user activation, as the browser reports it in
+// navigator.userActivation.
+type Activation struct {
+	// Known is false where the browser does not report user activation.
+	// Active and HasBeenActive are then false too.
+	Known bool
+	// Active means the user has just clicked, tapped or pressed a key on
+	// the page, and the browser's short window for that has not passed.
+	Active bool
+	// HasBeenActive means the user has done so since the page loaded.
+	HasBeenActive bool
+}
+
+// UserActivation reads navigator.userActivation.
+//
+// Request, Open and Resume do not check it. The camera request does not
+// need user activation in the Media Capture and Streams specification, and
+// with a stored grant there is no prompt at all, so refusing without it
+// would refuse calls that work. Read it to explain a refusal: a call made
+// without activation that fails with ErrPermissionDenied may have met the
+// browser's policy rather than the user's answer, and a button for the user
+// to press is the way to try again.
+func UserActivation() (a Activation) {
+	var err error
+	defer func() {
+		if err != nil {
+			a = Activation{}
+		}
+	}()
+	defer catchJS(&err)
+	nav := js.Global().Get("navigator")
+	if nav.Type() != js.TypeObject {
+		return a
+	}
+	ua := nav.Get("userActivation")
+	if ua.Type() != js.TypeObject {
+		return a
+	}
+	active, ever := ua.Get("isActive"), ua.Get("hasBeenActive")
+	if active.Type() != js.TypeBoolean || ever.Type() != js.TypeBoolean {
+		return a
+	}
+	return Activation{Known: true, Active: active.Bool(), HasBeenActive: ever.Bool()}
 }
 
 // Open requests video-only access and waits for the first picture. Startup

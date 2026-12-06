@@ -30,6 +30,15 @@ func logf(format string, args ...any) { global.Call("pageLog", fmt.Sprintf(forma
 
 func element(id string) js.Value { return doc.Call("getElementById", id) }
 
+// activation describes the page's user activation for the log.
+func activation() string {
+	a := browser.UserActivation()
+	if !a.Known {
+		return "user activation not reported"
+	}
+	return fmt.Sprintf("user activation: active %v, since load %v", a.Active, a.HasBeenActive)
+}
+
 // page holds the one camera the buttons act on. The browser runs Go on one
 // thread, so the handlers' goroutines take turns and need no lock. busy keeps
 // a second button press out while one waits on the browser.
@@ -50,7 +59,9 @@ func main() {
 	} {
 		element(id).Call("addEventListener", "click", js.FuncOf(func(js.Value, []js.Value) any {
 			// Open waits on promises, which settle only after this
-			// handler returns.
+			// handler returns. Go runs the goroutine up to that first
+			// wait before the handler returns, so the camera is asked
+			// for within the tap.
 			go action()
 			return nil
 		}))
@@ -113,6 +124,7 @@ func (p *page) request() {
 	p.busy = true
 	defer func() { p.busy = false }()
 	global.Call("pagePermission", "before Request")
+	logf("Request: %s", activation())
 	ctx, cancel := wait()
 	defer cancel()
 	start := now()
@@ -134,6 +146,7 @@ func (p *page) start() {
 	ctx, cancel := wait()
 	defer cancel()
 	opts := p.options()
+	logf("Start: %s", activation())
 	pressed := now()
 	cam, err := browser.Open(ctx, opts)
 	if err != nil {
