@@ -514,9 +514,10 @@ func Open(ctx context.Context, opts Options) (camera *Camera, err error) {
 }
 
 // Pause turns the camera off: it stops the track, which also clears the
-// browser's and the system's camera indicator. Frame then returns nil and Next
-// waits. Resume turns the camera on again. Pausing a paused or closed camera
-// does nothing.
+// browser's and the system's camera indicator. It also clears the package's
+// own canvas, which held the last picture read. Frame then returns nil and
+// Next waits. Resume turns the camera on again. Pausing a paused or closed
+// camera does nothing.
 func (c *Camera) Pause() (err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -530,7 +531,8 @@ func (c *Camera) Pause() (err error) {
 	return nil
 }
 
-// release stops the tracks and detaches the stream. The caller holds mu.
+// release stops the tracks, detaches the stream and clears the canvas that
+// still holds the last picture read. The caller holds mu.
 func (c *Camera) release() {
 	c.paused = true
 	stream := c.stream
@@ -539,6 +541,10 @@ func (c *Camera) release() {
 		stopTracks(stream)
 	}
 	c.video.Set("srcObject", js.Null())
+	// Setting a canvas's size clears it, and one of no size keeps no
+	// pixels. The next read sizes it again.
+	c.canvas.Set("width", 0)
+	c.canvas.Set("height", 0)
 }
 
 // Resume turns a paused or lost camera on with the options given to Open and
@@ -1119,7 +1125,8 @@ func now() time.Duration {
 	return milliseconds(t)
 }
 
-// Close stops every acquired track, detaches the stream, and ends a waiting Next.
+// Close stops every acquired track, detaches the stream, clears the canvas
+// that held the last picture read, and ends a waiting Next.
 func (c *Camera) Close() (err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

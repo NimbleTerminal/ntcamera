@@ -50,6 +50,7 @@ func installMock(frameCallbacks bool) js.Value {
 			drawImage(source, ...r) {
 				const [sx, sy, sw, sh, dx, dy, dw, dh] = r.length === 4 ? [0, 0, video.videoWidth, video.videoHeight, ...r] : r;
 				graphics.drawn = {sx, sy, sw, sh, dx, dy, dw, dh, flip: graphics.transform[0] < 0, shift: graphics.transform[4]};
+				mock.canvasHolds = true;
 			},
 			getImageData(x, y, w, h) {
 				mock.reads++;
@@ -65,7 +66,18 @@ func installMock(frameCallbacks bool) js.Value {
 				return {data};
 			},
 		};
-		const canvas = {width: 0, height: 0, getContext: () => graphics};
+		// Setting either dimension clears a canvas, as in a browser. The
+		// mock tracks whether it still holds a picture drawn into it.
+		let canvasWidth = 0, canvasHeight = 0;
+		mock.canvasHolds = false;
+		const canvas = {
+			get width() { return canvasWidth; },
+			set width(v) { canvasWidth = v; mock.canvasHolds = false; },
+			get height() { return canvasHeight; },
+			set height(v) { canvasHeight = v; mock.canvasHolds = false; },
+			getContext: () => graphics,
+		};
+		mock.canvas = canvas;
 		globalThis.document = {createElement: tag => { mock.elements++; return tag === "video" ? video : canvas; }};
 		nav.mediaDevices = {getUserMedia: opts => {
 			mock.constraints = opts;
@@ -456,6 +468,41 @@ func TestPauseStopsTheTrackAndResumeOpensANewOne(t *testing.T) {
 	c.Close()
 	if err := c.Resume(context.Background()); !errors.Is(err, io.EOF) {
 		t.Fatalf("Resume after Close: %v", err)
+	}
+}
+
+// The detached canvas Frame reads through holds the last picture read. A
+// program cannot reach it, so Pause and Close clear it.
+func TestPauseAndCloseClearTheReadBackCanvas(t *testing.T) {
+	c, mock := openMock(t, true)
+	canvas := mock.Get("canvas")
+	holds := func() bool { return mock.Get("canvasHolds").Bool() }
+	if img, err := c.Frame(); img == nil || err != nil || !holds() {
+		t.Fatalf("first frame: %v, %v; canvas holds a picture %v", img, err, holds())
+	}
+	if err := c.Pause(); err != nil {
+		t.Fatal(err)
+	}
+	if holds() || canvas.Get("width").Int() != 0 || canvas.Get("height").Int() != 0 {
+		t.Fatalf("after Pause the canvas is %dx%d, holds a picture %v", canvas.Get("width").Int(), canvas.Get("height").Int(), holds())
+	}
+	if err := c.Resume(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if img, err := c.Frame(); img == nil || err != nil || img.Rect != image.Rect(0, 0, 4, 2) {
+		t.Fatalf("Frame after Resume: %v, %v", img, err)
+	}
+	// Next reads inside the frame callback through the same canvas.
+	done := startNext(context.Background(), c)
+	mock.Call("present", metadata(map[string]any{"presentedFrames": 2, "captureTime": 1.0}))
+	if s := await1(t, done); s.Image == nil || !holds() {
+		t.Fatalf("Next: %+v; canvas holds a picture %v", s, holds())
+	}
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if holds() || canvas.Get("width").Int() != 0 || canvas.Get("height").Int() != 0 {
+		t.Fatalf("after Close the canvas is %dx%d, holds a picture %v", canvas.Get("width").Int(), canvas.Get("height").Int(), holds())
 	}
 }
 

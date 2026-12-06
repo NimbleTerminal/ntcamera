@@ -19,6 +19,7 @@
 ### Browser capture
 
 - **`Camera.FrameInto(dst *image.RGBA) (bool, error)`.** It copies the newest frame into the caller's picture, as `Frame` does, reusing its memory while the frame fits and resizing its bounds when the picture changes size, as when a phone turns. It returns `false, nil` when there is no new frame, and an error for a nil picture. Go allocates nothing for a frame that fits; the browser still makes a new `ImageData` for each read. Checked with the mock browser under Node.
+- **`Pause` and `Close` clear the read-back canvas.** The detached 2D canvas that `Frame`, `FrameInto` and `Next` read through kept the last picture after `Pause`, where a program could not reach it. `Pause`, `Close` and a failed `Resume` now set its size to zero, which clears it and frees its memory; the next read sizes it again. Checked with the mock browser under Node.
 
 ## v0.2.0 (2026-12-02)
 
