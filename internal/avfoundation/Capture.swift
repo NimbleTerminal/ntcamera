@@ -15,9 +15,11 @@ private final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
     private let lock = NSLock()
     private var latest: CVPixelBuffer?
     // The running session's last interruption reason, an
-    // AVCaptureSession.InterruptionReason raw value, or 0 once it ended.
-    // AVFoundation posts the notifications on its own threads; lock guards it.
+    // AVCaptureSession.InterruptionReason raw value, or 0 once it ended, and
+    // the session whose notices count. AVFoundation posts the notifications
+    // on its own threads; lock guards both.
     private var interruptionReason = 0
+    private weak var observed: AVCaptureSession?
     private var observers: [NSObjectProtocol] = []
 
     init(_ selector: String) { self.selector = selector }
@@ -137,16 +139,21 @@ private final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
 
 #if os(iOS)
     // Keeps the reason of the session's interruptions, which come only
-    // with the notification, until the interruption ends.
+    // with the notification, until the interruption ends. It starts from no
+    // interruption, whatever an earlier session's notices left.
     private func observeInterruptions(_ session: AVCaptureSession) {
+        lock.lock()
+        observed = session
+        interruptionReason = 0
+        lock.unlock()
         let center = NotificationCenter.default
         observers = [
             center.addObserver(forName: AVCaptureSession.wasInterruptedNotification, object: session, queue: nil) { [weak self] note in
                 let reason = (note.userInfo?[AVCaptureSessionInterruptionReasonKey] as? NSNumber)?.intValue ?? 0
-                self?.setInterruption(reason == 0 ? -1 : reason)
+                self?.setInterruption(reason == 0 ? -1 : reason, from: note.object)
             },
-            center.addObserver(forName: AVCaptureSession.interruptionEndedNotification, object: session, queue: nil) { [weak self] _ in
-                self?.setInterruption(0)
+            center.addObserver(forName: AVCaptureSession.interruptionEndedNotification, object: session, queue: nil) { [weak self] note in
+                self?.setInterruption(0, from: note.object)
             },
         ]
     }
@@ -157,13 +164,20 @@ private final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
             NotificationCenter.default.removeObserver(observer)
         }
         observers = []
-        setInterruption(0)
+        lock.lock()
+        observed = nil
+        interruptionReason = 0
+        lock.unlock()
     }
 
-    private func setInterruption(_ reason: Int) {
+    // Keeps a notice's reason only when it is about the session observed
+    // now. A notice still being delivered while its observers were removed,
+    // or one about another session, changes nothing.
+    private func setInterruption(_ reason: Int, from object: Any?) {
         lock.lock()
+        defer { lock.unlock() }
+        guard let observed, (object as AnyObject?) === observed else { return }
         interruptionReason = reason
-        lock.unlock()
     }
 
     // Whether the running session is interrupted now, as an
