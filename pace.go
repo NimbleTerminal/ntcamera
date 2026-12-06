@@ -41,6 +41,10 @@ func (g *frameGate) pass(now time.Time) {
 // reset makes the next frame due at once, as after the camera starts.
 func (g *frameGate) reset() { g.next = time.Time{} }
 
+// minFrameRate is the lowest cap MaxFrameRate accepts: one frame an hour.
+// A lower cap is a mistake, not a live camera.
+const minFrameRate = 1.0 / 3600
+
 // frameInterval is the shortest average time between frames under
 // MaxFrameRate, or zero for no cap.
 func (o SessionOptions) frameInterval() (time.Duration, error) {
@@ -51,11 +55,10 @@ func (o SessionOptions) frameInterval() (time.Duration, error) {
 	if !(rate > 0) || math.IsInf(rate, 1) {
 		return 0, errors.New("ntcamera: invalid frame rate")
 	}
-	interval := float64(time.Second) / rate
-	if interval >= math.MaxInt64 {
-		return 0, errors.New("ntcamera: frame rate too low")
+	if rate < minFrameRate {
+		return 0, errors.New("ntcamera: frame rate below one frame an hour")
 	}
-	return max(time.Duration(interval), time.Nanosecond), nil
+	return max(time.Duration(float64(time.Second)/rate), time.Nanosecond), nil
 }
 
 // paced wraps onFrame so it receives at most the frames a gate with this

@@ -94,10 +94,7 @@ func (c *avCamera) Frame(boxW, boxH int) ([]byte, int, int, error) {
 		if stride < 0 {
 			return nil, 0, 0, errors.New("AVFoundation returned an unexpected pixel layout")
 		}
-		if C.ntcam_running(c.ptr) == 0 {
-			return nil, 0, 0, fmt.Errorf("%w: the capture session stopped", ErrDeviceUnavailable)
-		}
-		return nil, 0, 0, nil
+		return nil, 0, 0, c.alive()
 	}
 	defer C.ntcam_return(sample)
 	if data == nil || stride < C.intptr_t(c.width*4) || stride > (256<<20)/C.intptr_t(c.height) {
@@ -113,6 +110,17 @@ func (c *avCamera) Frame(boxW, boxH int) ([]byte, int, int, error) {
 		return nil, 0, 0, nil
 	}
 	return c.sampler.Turned(src, c.width, c.height, int(stride), boxW, boxH, turns)
+}
+
+// alive reports a capture session that has stopped by itself, as after a
+// runtime error. An interrupted session counts as alive: its frames return
+// when the interruption ends. The decoder also asks on ticks that the rate
+// cap skips.
+func (c *avCamera) alive() error {
+	if C.ntcam_running(c.ptr) == 0 {
+		return fmt.Errorf("%w: the capture session stopped", ErrDeviceUnavailable)
+	}
+	return nil
 }
 
 // interruption reads whether iOS has interrupted the capture session, and

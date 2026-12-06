@@ -154,7 +154,9 @@ type SessionOptions struct {
 	// or copies it, so a program that takes 15 frames a second pays for
 	// 15. A worker in another process, on Linux and macOS, still converts
 	// and sends every frame, and the host drops those over the cap as they
-	// arrive. A negative, infinite or NaN rate is an error.
+	// arrive. A camera lost between frames is still noticed within a
+	// thirtieth of a second, whatever the cap. A negative, infinite or NaN
+	// rate, or one below one frame an hour, is an error.
 	MaxFrameRate float64
 }
 

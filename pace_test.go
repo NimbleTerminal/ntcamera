@@ -1,6 +1,8 @@
 package ntcamera
 
 import (
+	"errors"
+	"fmt"
 	"math"
 	"testing"
 	"time"
@@ -91,7 +93,11 @@ func TestSessionOptionsFrameRate(t *testing.T) {
 			t.Errorf("rate %v: interval %v, %v; want %v", c.rate, got, err, c.want)
 		}
 	}
-	for _, rate := range []float64{-1, math.NaN(), math.Inf(1), math.Inf(-1), 1e-12} {
+	// The floor is one frame an hour.
+	if got, err := (SessionOptions{MaxFrameRate: 1.0 / 3600}).frameInterval(); err != nil || got < time.Hour-time.Millisecond || got > time.Hour+time.Millisecond {
+		t.Errorf("one frame an hour: %v, %v", got, err)
+	}
+	for _, rate := range []float64{-1, math.NaN(), math.Inf(1), math.Inf(-1), 1e-12, 0.99 / 3600} {
 		if _, err := (SessionOptions{MaxFrameRate: rate}).frameInterval(); err == nil {
 			t.Errorf("rate %v accepted", rate)
 		}
@@ -99,6 +105,40 @@ func TestSessionOptionsFrameRate(t *testing.T) {
 		if err == nil || err == ErrUnsupported {
 			t.Errorf("rate %v: StartSessionWithOptions gave %v, want a frame rate error", rate, err)
 		}
+	}
+}
+
+// lostCapture is a camera that can be lost between frames, and says so
+// when asked whether it is still alive.
+type lostCapture struct {
+	testCapture
+	lost error
+}
+
+func (c *lostCapture) alive() error { return c.lost }
+
+// Under a low cap most ticks skip the camera, but a camera lost meanwhile
+// is noticed at the next tick, not at the next slot.
+func TestDecoderNoticesALostCameraBetweenSlots(t *testing.T) {
+	cam := new(lostCapture)
+	clock := time.Unix(1000, 0)
+	d := &decoder{device: "default", camera: cam, gate: frameGate{interval: 10 * time.Second}, now: func() time.Time { return clock }}
+	req, _ := (Mode{"default", "BGRA", 640, 480}).OpenRequest(true)
+	if err := d.Load(req); err != nil {
+		t.Fatal(err)
+	}
+	if pix, _, _, err := d.Frame(4, 3); pix == nil || err != nil {
+		t.Fatalf("first frame: %v", err)
+	}
+	clock = clock.Add(time.Second / 30)
+	if pix, _, _, err := d.Frame(4, 3); pix != nil || err != nil {
+		t.Fatalf("a tick within the slot: %v, %v", pix != nil, err)
+	}
+	cam.lost = fmt.Errorf("%w: the capture session stopped", ErrDeviceUnavailable)
+	clock = clock.Add(time.Second / 30)
+	_, _, _, err := d.Frame(4, 3)
+	if !errors.Is(err, ErrDeviceUnavailable) || d.state != ntmediabox.Failed || cam.running {
+		t.Fatalf("a lost camera between slots: %v, state %v, still running %v", err, d.state, cam.running)
 	}
 }
 

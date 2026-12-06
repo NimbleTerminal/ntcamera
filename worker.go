@@ -18,6 +18,13 @@ type capture interface {
 	Release() error
 }
 
+// liveness is a camera that can say, without taking a frame, whether it is
+// still capturing. The decoder asks it on ticks that the rate cap skips, so
+// a lost camera is noticed within a tick whatever the cap.
+type liveness interface {
+	alive() error
+}
+
 type decoder struct {
 	device string
 	camera capture
@@ -138,6 +145,12 @@ func (d *decoder) Frame(w, h int) ([]byte, int, int, error) {
 	}
 	now := d.clock()
 	if !d.gate.due(now) {
+		if l, ok := d.camera.(liveness); ok {
+			if err := l.alive(); err != nil {
+				d.state = ntmediabox.Failed
+				return nil, 0, 0, errors.Join(err, d.camera.Release())
+			}
+		}
 		return nil, 0, 0, nil
 	}
 	pix, width, height, err := d.camera.Frame(w, h)

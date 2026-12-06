@@ -128,7 +128,8 @@ session, err := ntcamera.StartSessionWithOptions(ntcamera.WorkerConfig{}, mode, 
 
 - On iOS and iPadOS the capture code skips a frame over the cap before it converts it, so a skipped frame costs no conversion, no copy and no memory. On Linux and macOS the worker runs in another process and cannot be told the cap: it still converts and sends every frame, and the host drops those over the cap as they arrive.
 - The cap is an average over the capture code's 30-a-second tick. Frames are dropped, never delayed or queued. A cap of 15 delivers every other tick; a cap of 20 delivers two ticks in three, so two frames can be a thirtieth of a second apart. After a pause, the first frame comes at once.
-- A negative, infinite or NaN rate is an error from `StartSessionWithOptions`. Zero means no cap.
+- On ticks the cap skips, the capture code still asks AVFoundation whether the session is running, so a camera that stops by itself reads `Failed` within a thirtieth of a second, whatever the cap.
+- A negative, infinite or NaN rate, or one below one frame an hour, is an error from `StartSessionWithOptions`. Zero means no cap.
 
 A delivered frame takes three frame-sized buffers: the conversion from the camera's buffer, the message that carries it to the host, and the host's picture. The conversion now reuses its buffer from frame to frame, so that one is no longer allocated per frame. The other two are made by ntmediabox v0.2.0 for every frame it carries, so ntcamera cannot yet deliver into a picture the program supplies. Before this change a 30-frame second of 720×1280 frames allocated about 330 MB; with the reused conversion and a cap of 15, about 110 MB.
 
