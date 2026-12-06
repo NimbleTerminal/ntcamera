@@ -11,8 +11,22 @@ func RGBA(src []byte, width, height, stride, boxW, boxH int) ([]byte, int, int, 
 // Turned samples a validated camera buffer turned clockwise by the given
 // number of quarter turns, then fits the turned picture into the box,
 // preserving its aspect ratio and never enlarging it. One or three turns
-// swap the picture's width and height.
+// swap the picture's width and height. The pixels are newly allocated.
 func Turned(src []byte, width, height, stride, boxW, boxH, turns int) ([]byte, int, int, error) {
+	return new(Sampler).Turned(src, width, height, stride, boxW, boxH, turns)
+}
+
+// Sampler samples camera buffers as Turned does, into memory it keeps and
+// reuses for the next frame while that is large enough. The pixels it
+// returns are valid until its next call. The zero value is ready to use.
+// It is not safe for concurrent use.
+type Sampler struct {
+	pix     []byte
+	columns []int
+}
+
+// Turned is the package's Turned, into the Sampler's memory.
+func (s *Sampler) Turned(src []byte, width, height, stride, boxW, boxH, turns int) ([]byte, int, int, error) {
 	if turns < 0 {
 		return nil, 0, 0, errors.New("invalid turn")
 	}
@@ -42,7 +56,8 @@ func Turned(src []byte, width, height, stride, boxW, boxH, turns int) ([]byte, i
 		}
 		return py * stride
 	}
-	columns := make([]int, w)
+	columns := grow(s.columns, w)
+	s.columns = columns
 	for x := range columns {
 		px := x * pw / w
 		switch turns {
@@ -56,13 +71,22 @@ func Turned(src []byte, width, height, stride, boxW, boxH, turns int) ([]byte, i
 			columns[x] = 4 * px
 		}
 	}
-	pix := make([]byte, w*h*4)
+	pix := grow(s.pix, w*h*4)
+	s.pix = pix
 	for y := range h {
 		base, out := row(y*ph/h), pix[4*y*w:4*(y+1)*w]
 		for x, column := range columns {
-			s, o := src[base+column:base+column+3], out[4*x:4*x+4]
-			o[0], o[1], o[2], o[3] = s[2], s[1], s[0], 255
+			p, o := src[base+column:base+column+3], out[4*x:4*x+4]
+			o[0], o[1], o[2], o[3] = p[2], p[1], p[0], 255
 		}
 	}
 	return pix, w, h, nil
+}
+
+// grow returns buf with length n, reusing its memory when it is big enough.
+func grow[T any](buf []T, n int) []T {
+	if cap(buf) >= n {
+		return buf[:n]
+	}
+	return make([]T, n)
 }

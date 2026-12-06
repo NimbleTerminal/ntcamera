@@ -85,6 +85,27 @@ The table follows Apple's image orientations for the back and front cameras, bef
 
 On a 1080p frame, turning costs nothing measurable over the plain conversion on an M-series Mac, about 4 ms either way. Mirroring is a second pass over the delivered frame on the host.
 
+## Frame rate and memory
+
+The capture code samples the camera at most 30 times a second, and every frame it delivers is a new picture that the program owns: it can keep it, hand it to another goroutine, or upload it later without copying it. A 720×1280 frame is 3.7 MB. A program that uses fewer frames than that, such as one that redraws a scene 15 times a second, sets `MaxFrameRate`:
+
+```go
+session, err := ntcamera.StartSessionWithOptions(ntcamera.WorkerConfig{}, mode, ntcamera.SessionOptions{
+	Output:       image.Pt(1280, 1280),
+	Upright:      true,
+	Mirror:       true,
+	MaxFrameRate: 15,
+}, onStatus, onFrame)
+```
+
+- On iOS and iPadOS the capture code skips a frame over the cap before it converts it, so a skipped frame costs no conversion, no copy and no memory. On Linux and macOS the worker runs in another process and cannot be told the cap: it still converts and sends every frame, and the host drops those over the cap as they arrive.
+- The cap is an average over the capture code's 30-a-second tick. Frames are dropped, never delayed or queued. A cap of 15 delivers every other tick; a cap of 20 delivers two ticks in three, so two frames can be a thirtieth of a second apart. After a pause, the first frame comes at once.
+- A negative, infinite or NaN rate is an error from `StartSessionWithOptions`. Zero means no cap.
+
+A delivered frame takes three frame-sized buffers: the conversion from the camera's buffer, the message that carries it to the host, and the host's picture. The conversion now reuses its buffer from frame to frame, so that one is no longer allocated per frame. The other two are made by ntmediabox v0.2.0 for every frame it carries, so ntcamera cannot yet deliver into a picture the program supplies. Before this change a 30-frame second of 720×1280 frames allocated about 330 MB; with the reused conversion and a cap of 15, about 110 MB.
+
+Checked by tests on a Mac with stand-in cameras: the cap's average and its handling of a late tick or a gap, that a capped session asks its camera for no more frames than it delivers, and that the reused buffer gives the same pixels with no allocation per frame. Not yet run on a device.
+
 ## Pause, stop and the camera indicator
 
 `Pause`, `Stop` and `Close` stop the AVFoundation capture session before the worker reports the new state. The app's capture code handles commands in order. For each of these it removes its frame callback and calls `AVCaptureSession.stopRunning`, which returns once the session has stopped. Then it drains the frames in flight and drops the session. Only then does it send a status, within a thirtieth of a second. `Close` returns after the capture code has finished. So a `Paused` status sent in answer to `Pause`, or an `Idle` status sent in answer to `Stop`, means the capture session is not running.

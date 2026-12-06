@@ -98,6 +98,52 @@ func TestMediaSession(t *testing.T) {
 	}
 }
 
+// reusingCapture returns the same memory for every frame, filled with the
+// frame's number, as the AVFoundation backend's Sampler does.
+type reusingCapture struct {
+	testCapture
+	pix []byte
+	n   byte
+}
+
+func (c *reusingCapture) Frame(w, h int) ([]byte, int, int, error) {
+	if len(c.pix) != w*h*4 {
+		c.pix = make([]byte, w*h*4)
+	}
+	c.n++
+	for i := range c.pix {
+		c.pix[i] = c.n
+	}
+	return c.pix, w, h, nil
+}
+
+// A backend may reuse a frame's memory for the next frame because Serve has
+// sent a frame by the time it asks for the next one.
+func TestServeSendsEachFrameBeforeAskingForTheNext(t *testing.T) {
+	frames := make(chan ntmediabox.Frame, 64)
+	_, statuses := pipeSessionWith(t, new(reusingCapture), Mode{"video0", "YUYV", 640, 480}, SessionOptions{}, func(f ntmediabox.Frame) {
+		select {
+		case frames <- f:
+		default:
+		}
+	})
+	waitFor(t, statuses, ntmediabox.Playing)
+	var last byte
+	for range 5 {
+		f := receive(t, frames)
+		v := f.Image.Pix[0]
+		for _, p := range f.Image.Pix {
+			if p != v {
+				t.Fatalf("frame %d holds pixels of two frames: %d and %d", f.Seq, v, p)
+			}
+		}
+		if v <= last {
+			t.Fatalf("frame %d holds frame %d's pixels after frame %d's", f.Seq, v, last)
+		}
+		last = v
+	}
+}
+
 func TestWorkerValidatesMode(t *testing.T) {
 	if _, err := (Mode{Device: "video01", Format: "YUYV", Width: 640, Height: 480}).OpenRequest(false); err == nil {
 		t.Error("accepted leading zero in device index")

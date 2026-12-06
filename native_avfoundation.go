@@ -41,6 +41,10 @@ type avCamera struct {
 	// moment it is sampled. position is the started camera's.
 	upright  bool
 	position Position
+
+	// sampler keeps the converted frame's memory for the next frame:
+	// Serve has sent a frame before it asks for another.
+	sampler avfoundation.Sampler
 }
 
 func newAVCamera(device string) *avCamera {
@@ -77,6 +81,7 @@ func (c *avCamera) Start(format string, width, height int) error {
 func (c *avCamera) Release() error {
 	c.permissionDeadline = time.Time{}
 	C.ntcam_stop(c.ptr)
+	c.sampler = avfoundation.Sampler{}
 	return nil
 }
 
@@ -106,7 +111,7 @@ func (c *avCamera) Frame(boxW, boxH int) ([]byte, int, int, error) {
 	if !deliver {
 		return nil, 0, 0, nil
 	}
-	return avfoundation.Turned(src, c.width, c.height, int(stride), boxW, boxH, turns)
+	return c.sampler.Turned(src, c.width, c.height, int(stride), boxW, boxH, turns)
 }
 
 func discoverAV(device string) (string, error) {

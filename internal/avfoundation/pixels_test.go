@@ -106,6 +106,35 @@ func TestTurnedFitsTheBox(t *testing.T) {
 	}
 }
 
+// A Sampler gives the same pixels as Turned, in memory it keeps for the
+// next frame while that is large enough.
+func TestSamplerReusesItsMemory(t *testing.T) {
+	src, stride := pattern(8, 4, 4)
+	var s Sampler
+	first, w, h, err := s.Turned(src, 8, 4, stride, 8, 8, 1)
+	if err != nil || w != 4 || h != 8 {
+		t.Fatalf("%dx%d, %v", w, h, err)
+	}
+	want, _, _, _ := Turned(src, 8, 4, stride, 8, 8, 1)
+	if string(first) != string(want) {
+		t.Fatal("a Sampler's pixels differ from Turned's")
+	}
+	again, _, _, _ := s.Turned(src, 8, 4, stride, 8, 8, 0)
+	if &again[0] != &first[0] {
+		t.Fatal("the same size took new memory")
+	}
+	if want, _, _, _ := Turned(src, 8, 4, stride, 8, 8, 0); string(again) != string(want) {
+		t.Fatal("reused memory holds the wrong pixels")
+	}
+	smaller, w, h, _ := s.Turned(src, 8, 4, stride, 4, 4, 0)
+	if &smaller[0] != &first[0] || len(smaller) != w*h*4 {
+		t.Fatalf("a smaller frame took new memory or the wrong length: %d bytes for %dx%d", len(smaller), w, h)
+	}
+	if _, _, _, err := s.Turned(src, 8, 4, stride, 0, 4, 0); err == nil {
+		t.Fatal("accepted an empty box")
+	}
+}
+
 func BenchmarkTurned(b *testing.B) {
 	src, stride := pattern(1920, 1080, 64)
 	for turns := range 2 {
@@ -116,5 +145,16 @@ func BenchmarkTurned(b *testing.B) {
 				}
 			}
 		})
+	}
+}
+
+func BenchmarkSampler(b *testing.B) {
+	src, stride := pattern(1920, 1080, 64)
+	var s Sampler
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, _, _, err := s.Turned(src, 1920, 1080, stride, 1920, 1920, 1); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

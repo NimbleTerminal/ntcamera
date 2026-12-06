@@ -8,7 +8,9 @@ import (
 	"nimbleterminal.dev/ntmediabox"
 )
 
-func startHelper(cfg WorkerConfig, mode Mode, _ captureOptions, onStatus func(ntmediabox.Status), onFrame func(ntmediabox.Frame)) (*ntmediabox.Client, error) {
+// The worker runs in another process and samples every frame; the host
+// drops those over a rate cap as they arrive.
+func startHelper(cfg WorkerConfig, mode Mode, opts captureOptions, onStatus func(ntmediabox.Status), onFrame func(ntmediabox.Frame)) (*ntmediabox.Client, error) {
 	if mode.Format != "BGRA" {
 		return nil, errors.New("ntcamera: macOS capture requires BGRA")
 	}
@@ -16,7 +18,7 @@ func startHelper(cfg WorkerConfig, mode Mode, _ captureOptions, onStatus func(nt
 	if err != nil {
 		return nil, err
 	}
-	client, _, err := ntmediabox.StartMediaHelper(config, onStatus, onFrame)
+	client, _, err := ntmediabox.StartMediaHelper(config, onStatus, opts.hostPaced(onFrame))
 	return client, err
 }
 

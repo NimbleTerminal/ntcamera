@@ -1,0 +1,213 @@
+package ntcamera
+
+import (
+	"math"
+	"testing"
+	"time"
+
+	"nimbleterminal.dev/ntmediabox"
+)
+
+// offer runs a gate over ticks at 30 a second, each nudged by jitter, as the
+// worker's sampling tick offers frames. It returns how many it let through.
+func offer(g *frameGate, start time.Time, ticks int, jitter func(int) time.Duration) int {
+	passed := 0
+	for i := range ticks {
+		now := start.Add(time.Duration(i)*time.Second/30 + jitter(i))
+		if g.due(now) {
+			g.pass(now)
+			passed++
+		}
+	}
+	return passed
+}
+
+func TestFrameGate(t *testing.T) {
+	start := time.Unix(1000, 0)
+	wobble := func(i int) time.Duration { return time.Duration(i%3-1) * time.Millisecond }
+	for _, c := range []struct {
+		rate     float64
+		min, max int // over 3 s of 30 Hz ticks
+	}{
+		{0, 90, 90},  // no cap
+		{60, 90, 90}, // a cap above the tick rate passes every tick
+		{30, 90, 90},
+		{20, 60, 61}, // not 15: the gate keeps the average, not the spacing
+		{15, 45, 46},
+		{10, 30, 31},
+		{1, 3, 3},
+	} {
+		var g frameGate
+		if c.rate > 0 {
+			g.interval = time.Duration(float64(time.Second) / c.rate)
+		}
+		if got := offer(&g, start, 90, wobble); got < c.min || got > c.max {
+			t.Errorf("cap %v: %d frames in 3 s, want %d to %d", c.rate, got, c.min, c.max)
+		}
+	}
+}
+
+func TestFrameGateNeitherBanksNorWastesASlot(t *testing.T) {
+	start := time.Unix(1000, 0)
+	g := frameGate{interval: 100 * time.Millisecond}
+	if !g.due(start) {
+		t.Fatal("the first frame is not due")
+	}
+	// A slot nobody filled, because the camera had no new sample, stays open.
+	if !g.due(start.Add(time.Second / 30)) {
+		t.Fatal("an unused slot closed")
+	}
+	g.pass(start)
+	if g.due(start.Add(time.Second / 30)) {
+		t.Fatal("a frame a thirtieth of a second after the last one is due under a 10 a second cap")
+	}
+	// After a second with no frames, one frame is due, not a burst of ten.
+	later := start.Add(time.Second)
+	if !g.due(later) {
+		t.Fatal("no frame due after a gap")
+	}
+	g.pass(later)
+	if g.due(later.Add(time.Second / 30)) {
+		t.Fatal("the gate banked frames over a gap")
+	}
+	g.reset()
+	if !g.due(later.Add(time.Second / 30)) {
+		t.Fatal("no frame due right after a reset")
+	}
+}
+
+func TestSessionOptionsFrameRate(t *testing.T) {
+	for _, c := range []struct {
+		rate float64
+		want time.Duration
+	}{
+		{0, 0},
+		{15, time.Second / 15},
+		{0.5, 2 * time.Second},
+		{1e300, time.Nanosecond},
+	} {
+		got, err := (SessionOptions{MaxFrameRate: c.rate}).frameInterval()
+		if err != nil || got != c.want {
+			t.Errorf("rate %v: interval %v, %v; want %v", c.rate, got, err, c.want)
+		}
+	}
+	for _, rate := range []float64{-1, math.NaN(), math.Inf(1), math.Inf(-1), 1e-12} {
+		if _, err := (SessionOptions{MaxFrameRate: rate}).frameInterval(); err == nil {
+			t.Errorf("rate %v accepted", rate)
+		}
+		_, err := StartSessionWithOptions(WorkerConfig{}, Mode{"video0", "YUYV", 640, 480}, SessionOptions{MaxFrameRate: rate}, nil, nil)
+		if err == nil || err == ErrUnsupported {
+			t.Errorf("rate %v: StartSessionWithOptions gave %v, want a frame rate error", rate, err)
+		}
+	}
+}
+
+// countingCapture counts the frames it is asked for. With empty set it has
+// no new sample to give.
+type countingCapture struct {
+	testCapture
+	asked int
+	empty bool
+}
+
+func (c *countingCapture) Frame(w, h int) ([]byte, int, int, error) {
+	c.asked++
+	if c.empty {
+		return nil, 0, 0, nil
+	}
+	return c.testCapture.Frame(w, h)
+}
+
+// The backend skips frames over the cap before asking the camera for them,
+// so nothing is converted for a frame nobody takes.
+func TestDecoderSkipsFramesOverTheCap(t *testing.T) {
+	cam := new(countingCapture)
+	clock := time.Unix(1000, 0)
+	d := &decoder{device: "default", camera: cam, gate: frameGate{interval: 100 * time.Millisecond}, now: func() time.Time { return clock }}
+	req, _ := (Mode{"default", "BGRA", 640, 480}).OpenRequest(true)
+	if err := d.Load(req); err != nil || d.state != ntmediabox.Playing {
+		t.Fatal("not playing", err)
+	}
+	tick := func(i int) []byte {
+		clock = time.Unix(1000, 0).Add(time.Duration(i) * time.Second / 30)
+		pix, _, _, err := d.Frame(4, 3)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pix
+	}
+	delivered := 0
+	for i := range 30 {
+		if tick(i) != nil {
+			delivered++
+		}
+	}
+	if delivered != 10 || cam.asked != 10 {
+		t.Fatalf("one second at 30 ticks: %d frames delivered, camera asked %d times; want 10 and 10", delivered, cam.asked)
+	}
+	// A tick where the camera has nothing new leaves the slot open.
+	cam.empty = true
+	if tick(30) != nil {
+		t.Fatal("a frame from an empty camera")
+	}
+	cam.empty = false
+	if tick(31) == nil {
+		t.Fatal("the slot an empty camera left was lost")
+	}
+	// Play after Pause delivers at once.
+	if err := d.Pause(); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Play(); err != nil {
+		t.Fatal(err)
+	}
+	if tick(32) == nil {
+		t.Fatal("no frame right after Play")
+	}
+}
+
+// A worker in another process cannot be told the cap, so the host drops
+// frames over it as they arrive.
+func TestPacedDropsFramesOnArrival(t *testing.T) {
+	clock := time.Unix(1000, 0)
+	got := 0
+	onFrame := paced(time.Second/15, func() time.Time { return clock }, func(ntmediabox.Frame) { got++ })
+	for i := range 90 {
+		clock = time.Unix(1000, 0).Add(time.Duration(i) * time.Second / 30)
+		onFrame(ntmediabox.Frame{Seq: uint64(i + 1)})
+	}
+	if got < 45 || got > 46 {
+		t.Fatalf("%d of 90 frames at a 15 a second cap", got)
+	}
+	if paced(0, time.Now, nil) != nil {
+		t.Fatal("a nil callback was wrapped")
+	}
+}
+
+// A capped session started through the in-process path drops frames in the
+// backend: the camera is asked for no more frames than are delivered.
+func TestCappedSessionAsksTheCameraForFewerFrames(t *testing.T) {
+	run := func(rate float64) (delivered int, asked int) {
+		cam := new(countingCapture)
+		frames := make(chan struct{}, 256)
+		session, statuses := pipeSessionWith(t, cam, Mode{"video0", "YUYV", 640, 480}, SessionOptions{MaxFrameRate: rate}, func(ntmediabox.Frame) { frames <- struct{}{} })
+		waitFor(t, statuses, ntmediabox.Playing)
+		time.Sleep(time.Second)
+		if err := session.Pause(); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, statuses, ntmediabox.Paused)
+		session.Close()
+		return len(frames), cam.asked
+	}
+	delivered, asked := run(5)
+	t.Logf("capped at 5 a second: %d frames delivered, camera asked %d times", delivered, asked)
+	if delivered > 8 || asked > 8 || delivered < 3 {
+		t.Fatalf("at 5 a second for about a second: %d delivered, camera asked %d times", delivered, asked)
+	}
+	delivered, asked = run(0)
+	t.Logf("uncapped: %d frames delivered, camera asked %d times", delivered, asked)
+	if delivered < 12 {
+		t.Fatalf("uncapped: only %d frames in about a second", delivered)
+	}
+}

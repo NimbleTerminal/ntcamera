@@ -12,7 +12,9 @@ import (
 	"nimbleterminal.dev/ntmediabox"
 )
 
-func startHelper(cfg WorkerConfig, mode Mode, _ captureOptions, onStatus func(ntmediabox.Status), onFrame func(ntmediabox.Frame)) (*ntmediabox.Client, error) {
+// The worker runs in another process and samples every frame; the host
+// drops those over a rate cap as they arrive.
+func startHelper(cfg WorkerConfig, mode Mode, opts captureOptions, onStatus func(ntmediabox.Status), onFrame func(ntmediabox.Frame)) (*ntmediabox.Client, error) {
 	device := mode.Device
 	if !validDevice(device) || (mode.Format != "YUYV" && mode.Format != "UYVY") {
 		return nil, errors.New("ntcamera: Linux capture requires videoN and YUYV or UYVY")
@@ -22,7 +24,7 @@ func startHelper(cfg WorkerConfig, mode Mode, _ captureOptions, onStatus func(nt
 		return nil, err
 	}
 	defer file.Close()
-	client, _, err := ntmediabox.StartMediaHelper(cfgHelper, onStatus, onFrame)
+	client, _, err := ntmediabox.StartMediaHelper(cfgHelper, onStatus, opts.hostPaced(onFrame))
 	return client, err
 }
 

@@ -44,7 +44,7 @@ func startHelper(_ WorkerConfig, mode Mode, opts captureOptions, onStatus func(n
 		camera := newAVCamera(mode.Device)
 		camera.upright = opts.upright
 		defer camera.destroy()
-		serve(backend, mode.Device, camera)
+		serveWith(backend, mode.Device, camera, opts)
 	}()
 	return ntmediabox.NewClientWithKill(host, onStatus, onFrame, func() { <-done }), nil
 }

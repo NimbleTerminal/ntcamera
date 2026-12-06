@@ -157,25 +157,33 @@ func pipeSession(t *testing.T, cam capture, mode Mode) (*Session, <-chan ntmedia
 	return pipeSessionWith(t, cam, mode, SessionOptions{}, func(ntmediabox.Frame) {})
 }
 
-// pipeSessionWith is pipeSession with options and a frame callback, wired
-// as StartSessionWithOptions wires them.
+// pipeSessionWith is pipeSession with options and a frame callback, started
+// as StartSessionWithOptions starts a session. The output box is 4×3 unless
+// opts says otherwise.
 func pipeSessionWith(t *testing.T, cam capture, mode Mode, opts SessionOptions, onFrame func(ntmediabox.Frame)) (*Session, <-chan ntmediabox.Status) {
 	t.Helper()
-	host, worker := net.Pipe()
-	done := make(chan struct{})
-	go func() { defer close(done); defer worker.Close(); _ = serve(worker, mode.Device, cam) }()
+	if opts.Output == (image.Point{}) {
+		opts.Output = image.Pt(4, 3)
+	}
 	statuses := make(chan ntmediabox.Status, 64)
-	session := newSession(mode)
-	session.client = ntmediabox.NewClientWithGen(host, session.observe(func(s ntmediabox.Status) { statuses <- s }), opts.frames(onFrame))
-	t.Cleanup(func() { session.Close(); <-done })
-	req, err := mode.OpenRequest(true)
+	session, err := startSession(pipeHelper(cam), WorkerConfig{}, mode, opts, func(s ntmediabox.Status) { statuses <- s }, onFrame)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := initializeClient(session.client, image.Pt(4, 3), req); err != nil {
-		t.Fatal(err)
-	}
+	t.Cleanup(func() { session.Close() })
 	return session, statuses
+}
+
+// pipeHelper serves cam in the test's process on an in-memory connection,
+// as the iOS backend serves AVFoundation on a socket pair. Close returns
+// once the backend has finished.
+func pipeHelper(cam capture) helperFunc {
+	return func(_ WorkerConfig, mode Mode, opts captureOptions, onStatus func(ntmediabox.Status), onFrame func(ntmediabox.Frame)) (*ntmediabox.Client, error) {
+		host, worker := net.Pipe()
+		done := make(chan struct{})
+		go func() { defer close(done); defer worker.Close(); _ = serveWith(worker, mode.Device, cam, opts) }()
+		return ntmediabox.NewClientWithKill(host, onStatus, onFrame, func() { <-done }), nil
+	}
 }
 
 // settled returns the first state the worker reports for the session's

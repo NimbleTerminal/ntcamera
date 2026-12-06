@@ -23,15 +23,33 @@ type decoder struct {
 	camera capture
 	mode   Mode
 	state  ntmediabox.State
+
+	// gate skips frames over the session's rate cap before the camera is
+	// asked for them. now is its clock, time.Now when nil.
+	gate frameGate
+	now  func() time.Time
 }
 
 func serve(conn io.ReadWriter, device string, cam capture) error {
+	return serveWith(conn, device, cam, captureOptions{})
+}
+
+// serveWith is serve for a backend in the host's process, which applies
+// the session's capture options itself.
+func serveWith(conn io.ReadWriter, device string, cam capture, opts captureOptions) error {
 	return ntmediabox.Serve(conn, func(kind string) (ntmediabox.Decoder, error) {
 		if kind != cameraKind {
 			return nil, errors.New("ntcamera: unknown media kind")
 		}
-		return &decoder{device: device, camera: cam}, nil
+		return &decoder{device: device, camera: cam, gate: frameGate{interval: opts.frameInterval}}, nil
 	})
+}
+
+func (d *decoder) clock() time.Time {
+	if d.now != nil {
+		return d.now()
+	}
+	return time.Now()
 }
 
 func (d *decoder) Load(req ntmediabox.OpenRequest) error {
@@ -76,6 +94,7 @@ func (d *decoder) start() error {
 		return errors.Join(err, d.camera.Release())
 	}
 	d.state = ntmediabox.Playing
+	d.gate.reset()
 	return nil
 }
 
@@ -91,14 +110,24 @@ func (d *decoder) Pause() error {
 	return nil
 }
 
+// Frame asks the camera for a frame only when the rate cap allows one, so a
+// frame over the cap is never sampled. Serve has sent a frame before it
+// calls Frame again, so a camera may reuse a frame's memory for the next.
 func (d *decoder) Frame(w, h int) ([]byte, int, int, error) {
 	if d.state != ntmediabox.Playing {
+		return nil, 0, 0, nil
+	}
+	now := d.clock()
+	if !d.gate.due(now) {
 		return nil, 0, 0, nil
 	}
 	pix, width, height, err := d.camera.Frame(w, h)
 	if err != nil {
 		d.state = ntmediabox.Failed
 		return nil, 0, 0, errors.Join(err, d.camera.Release())
+	}
+	if pix != nil {
+		d.gate.pass(now)
 	}
 	return pix, width, height, nil
 }

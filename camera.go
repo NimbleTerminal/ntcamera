@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"nimbleterminal.dev/ntmediabox"
@@ -97,7 +98,7 @@ func parseMode(req ntmediabox.OpenRequest, device string) (Mode, error) {
 // onStatus. Callbacks run on the client reader goroutine and must not block.
 // Close the returned client to release capture resources.
 func Start(cfg WorkerConfig, mode Mode, onStatus func(ntmediabox.Status), onFrame func(ntmediabox.Frame)) (*ntmediabox.Client, error) {
-	return startClient(cfg, mode, image.Pt(mode.Width, mode.Height), captureOptions{}, onStatus, onFrame)
+	return startClient(startHelper, cfg, mode, image.Pt(mode.Width, mode.Height), captureOptions{}, onStatus, onFrame)
 }
 
 // Session controls one native camera. Its device and backend are fixed for its lifetime.
@@ -142,6 +143,15 @@ type SessionOptions struct {
 	// mirror shows a face. Set it for a camera whose Device.Position is
 	// PositionFront. It applies on every platform.
 	Mirror bool
+	// MaxFrameRate caps the frames delivered a second, on average. Frames
+	// over the cap are dropped, never delayed. Zero delivers every frame
+	// the worker samples, at most 30 a second. On iOS and iPadOS the
+	// backend drops a frame before it converts or copies it, so a program
+	// that takes 15 frames a second pays for 15. A worker in another
+	// process, on Linux and macOS, still converts and sends every frame,
+	// and the host drops those over the cap as they arrive. A negative,
+	// infinite or NaN rate is an error.
+	MaxFrameRate float64
 }
 
 func (o SessionOptions) output(mode Mode) image.Point {
@@ -171,13 +181,30 @@ func (o SessionOptions) frames(onFrame func(ntmediabox.Frame)) func(ntmediabox.F
 // captureOptions are what the backend applies while sampling a frame.
 type captureOptions struct {
 	upright bool
+	// frameInterval is the shortest average time between delivered
+	// frames, or zero for no cap. A backend in this process skips frames
+	// over the cap before sampling them; one in another process cannot be
+	// told, and the host drops them instead (see hostPaced).
+	frameInterval time.Duration
 }
+
+// helperFunc starts a backend for mode and returns the host's client.
+type helperFunc func(WorkerConfig, Mode, captureOptions, func(ntmediabox.Status), func(ntmediabox.Frame)) (*ntmediabox.Client, error)
 
 // StartSessionWithOptions is StartSession with options for the delivered
 // frames. See SessionOptions.
 func StartSessionWithOptions(cfg WorkerConfig, mode Mode, opts SessionOptions, onStatus func(ntmediabox.Status), onFrame func(ntmediabox.Frame)) (*Session, error) {
+	return startSession(startHelper, cfg, mode, opts, onStatus, onFrame)
+}
+
+func startSession(helper helperFunc, cfg WorkerConfig, mode Mode, opts SessionOptions, onStatus func(ntmediabox.Status), onFrame func(ntmediabox.Frame)) (*Session, error) {
+	interval, err := opts.frameInterval()
+	if err != nil {
+		return nil, err
+	}
 	s := newSession(mode)
-	client, err := startClient(cfg, mode, opts.output(mode), captureOptions{upright: opts.Upright}, s.observe(onStatus), opts.frames(onFrame))
+	capture := captureOptions{upright: opts.Upright, frameInterval: interval}
+	client, err := startClient(helper, cfg, mode, opts.output(mode), capture, s.observe(onStatus), opts.frames(onFrame))
 	if err != nil {
 		return nil, err
 	}
@@ -327,7 +354,7 @@ func (s *Session) command(stopped bool, send func() error) error {
 // Resize changes the bounding box for delivered frames.
 func (s *Session) Resize(w, h int) error { return s.client.Resize(w, h) }
 
-func startClient(cfg WorkerConfig, mode Mode, output image.Point, opts captureOptions, onStatus func(ntmediabox.Status), onFrame func(ntmediabox.Frame)) (*ntmediabox.Client, error) {
+func startClient(helper helperFunc, cfg WorkerConfig, mode Mode, output image.Point, opts captureOptions, onStatus func(ntmediabox.Status), onFrame func(ntmediabox.Frame)) (*ntmediabox.Client, error) {
 	req, err := mode.OpenRequest(true)
 	if err != nil {
 		return nil, err
@@ -335,7 +362,7 @@ func startClient(cfg WorkerConfig, mode Mode, output image.Point, opts captureOp
 	if output.X < 1 || output.Y < 1 || output.X > ntmediabox.MaxFrameSide || output.Y > ntmediabox.MaxFrameSide {
 		return nil, errors.New("ntcamera: invalid output dimensions")
 	}
-	client, err := startHelper(cfg, mode, opts, onStatus, onFrame)
+	client, err := helper(cfg, mode, opts, onStatus, onFrame)
 	if err != nil {
 		return nil, err
 	}

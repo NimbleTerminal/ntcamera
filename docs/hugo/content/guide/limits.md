@@ -14,7 +14,8 @@ What ntcamera does not do, and what has not been checked. Read this before depen
 - **Linux formats other than YUYV and UYVY.** A camera that offers only MJPEG, or multi-planar capture, is not usable natively.
 - **Interlaced video.** Linux capture is progressive only.
 - **Capture times on native frames.** A native frame carries a sequence number and a generation, not when it was captured. The browser's `Next` does report a time.
-- **More than 30 frames a second natively.** The worker delivers at most 30 a second and skips the rest.
+- **More than 30 frames a second natively.** The worker delivers at most 30 a second and skips the rest. `SessionOptions.MaxFrameRate` can lower that, not raise it.
+- **Native frames delivered into a picture the program supplies.** Each native frame arrives as a new picture, allocated by ntmediabox. `MaxFrameRate` reduces how many.
 - **Frames larger than 4096 pixels a side** natively.
 - **A process-wide stop.** Each session and each browser camera is closed by itself. There is no single call that stops every camera in a program.
 - **Installing with `go install`.** The picker and Camera Lab are separate modules built from a checkout. On Linux, use the release archive.
