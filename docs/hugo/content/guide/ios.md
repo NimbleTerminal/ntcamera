@@ -26,6 +26,14 @@ IOS_BRIDGE_OUT=build/iphoneos/libNTCameraCapture.a sh "$ntcamera_dir/scripts/ios
     -buildmode=c-archive -tags ntcamera_avfoundation -o build/iphoneos/libapp.a ./cmd/app
 ```
 
+To build the Swift bridge by itself, for example from an app's own build script that runs `go` separately, pass `--bridge` and an output path. The wrapper compiles the bridge for the selected SDK, copies it there, runs no `go` command, and prints the archive's absolute path as the only line on standard output:
+
+```sh
+bridge=$(IOS_SDK=iphonesimulator sh "$ntcamera_dir/scripts/ios-go.sh" --bridge build/iphonesimulator/libNTCameraCapture.a)
+```
+
+Without a path it uses `IOS_BRIDGE_OUT`, or else `build/<sdk>/libNTCameraCapture.a` under the current directory. A path that is an existing directory gets `libNTCameraCapture.a` inside it. In an ntcamera checkout, `task ios-bridge SDK=iphonesimulator` does the same into `bin/ios/<sdk>/`, and `task ci` checks both SDKs.
+
 Add **both** archives to the Xcode target’s link phase. Import the generated `libapp.h` for your Go entry points. Link AVFoundation, CoreMedia, CoreVideo, Foundation and UIKit. The Swift bridge reads the interface orientation from UIKit for upright frames. If the app or another dependency uses Go’s native DNS resolver, also link `libresolv`. Build with the Swift runtime available at final link. For the simulator, use `IOS_SDK=iphonesimulator` and a separate output directory for both archives and the header.
 
 For live capture, the containing app supplies a foreground UIKit or SwiftUI lifecycle and a camera usage description in its Info.plist. Use a description that explains the feature, for example:

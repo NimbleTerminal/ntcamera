@@ -40,6 +40,7 @@ The submodule is the guide's theme. Without it everything but the guide builds.
 | `task test-linux-camera MODE=video0.YUYV.640x480` | Two frames from a real Linux camera through the confined worker |
 | `task test-macos-worker` | The signed macOS worker under the sandbox, with capture paused, and the camera permission read without a prompt |
 | `task test-macos-camera` | Two frames from a Mac's camera. Turns the camera on. |
+| `task ios-bridge SDK=iphonesimulator` | Builds only the iOS Swift capture bridge for that SDK into `bin/ios/` and prints its path. No camera, no signing. |
 | `task test-ios-simulator` | The iOS checks inside a UIKit app in a new iPad Simulator, once for each camera permission, then deletes the Simulator. Needs no device or signing. |
 
 The default tests need no camera. They use an in-memory connection for the native side and a mock media stream for the browser. Live camera checks are opt-in. The [iOS guide](../ios/) describes device and simulator builds and the foreground hardware tests.
