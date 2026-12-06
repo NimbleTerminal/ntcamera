@@ -58,7 +58,7 @@ The camera page is a plain web page for trying `ntcamera/browser` on a phone or 
 
 Choose how frames are taken, and the page reports what each costs:
 
-- **Next** and **Frame** copy every picture into Go memory.
+- **Next** and **Frame** copy every picture into a new Go picture. **FrameInto** copies into one picture it keeps.
 - **Latest**, with the whole video picture or a whole `VideoFrame`, runs a render loop and uploads to a WebGPU texture. No pixels pass through Go.
 - **Latest: crop as a partial copy** uploads only the crop rectangle. It is there to check a browser: it kills the page in Safari 27.2 on an iPhone.
 

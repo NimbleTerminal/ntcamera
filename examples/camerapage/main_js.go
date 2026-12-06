@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"image"
 	"strconv"
 	"strings"
 	"syscall/js"
@@ -223,8 +224,8 @@ func (p *page) run(pressed float64, verb string) {
 	switch path {
 	case "next":
 		go takeNext(ctx, p.cam, m)
-	case "frame":
-		go takeFrame(ctx, p.cam, m)
+	case "frame", "frame-into":
+		go takeFrame(ctx, p.cam, m, path == "frame-into")
 	case "gpu-video", "gpu-videoframe", "gpu-crop":
 		takeGPU(ctx, m, p.cam, path)
 	}
@@ -247,10 +248,13 @@ func takeNext(ctx context.Context, cam *browser.Camera, m *meter) {
 	}
 }
 
-// takeFrame polls for the newest picture and times the copy into Go memory.
-func takeFrame(ctx context.Context, cam *browser.Camera, m *meter) {
+// takeFrame polls for the newest picture and times the copy into Go memory:
+// a new picture each time with Frame, or with into, one picture that
+// FrameInto reuses.
+func takeFrame(ctx context.Context, cam *browser.Camera, m *meter, into bool) {
 	tick := time.NewTicker(time.Second / 60)
 	defer tick.Stop()
+	var kept image.RGBA
 	for {
 		select {
 		case <-ctx.Done():
@@ -258,7 +262,16 @@ func takeFrame(ctx context.Context, cam *browser.Camera, m *meter) {
 		case <-tick.C:
 		}
 		start := now()
-		img, err := cam.Frame()
+		var img *image.RGBA
+		var err error
+		if into {
+			var ok bool
+			if ok, err = cam.FrameInto(&kept); ok {
+				img = &kept
+			}
+		} else {
+			img, err = cam.Frame()
+		}
 		if err != nil {
 			if ctx.Err() == nil {
 				logf("Frame ended: %v", err)

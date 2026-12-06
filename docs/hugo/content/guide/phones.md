@@ -46,4 +46,4 @@ These come from one iPhone running Safari 27.2, in a Safari tab and as a home-sc
 - Android browsers.
 - Whether the partial copy fails because of its origin or its smaller size.
 - What `navigator.userActivation` reads on a phone when `Request` and `Open` start from a tap, and whether any phone browser refuses the camera without it. The camera page now logs the activation at each request and start.
-- `FrameInto`'s cost against `Frame`'s on a phone, and that `Pause` empties the package's canvas in a real browser. Both are checked only with the mock browser.
+- `FrameInto`'s cost against `Frame`'s on a phone, and that `Pause` empties the package's canvas in a real browser. Both are checked only with the mock browser. The camera page's **FrameInto** path measures the first.
