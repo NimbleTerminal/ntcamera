@@ -10,10 +10,11 @@ There are three ways to take a frame from an open camera. Pick one by what the p
 | Call | Copies pixels into Go | Use it when |
 | --- | --- | --- |
 | `Frame` | Yes | A UI already has a tick, and wants the newest picture on each one. |
+| `FrameInto` | Yes, into a picture you keep | As `Frame`, without a new picture for each frame. |
 | `Next` | Yes | The program wants every frame, with the time it was captured. |
 | `Latest` | No | A renderer uploads the video to a GPU texture itself. |
 
-`Frame` and `Next` return pixels with the [crop and mirror](../browser-picture/) already applied.
+`Frame`, `FrameInto` and `Next` return pixels with the [crop and mirror](../browser-picture/) already applied.
 
 ## Frame: the newest picture, when you ask
 
@@ -39,6 +40,30 @@ for {
 ```
 
 After `Close` it returns `io.EOF`. When the browser or the device ended capture it returns `ErrStreamLost`.
+
+## FrameInto: the newest picture, into yours
+
+`Frame` makes a new Go picture for every frame: 1.2 MB at 640×480. `FrameInto` copies into a picture you keep instead, and reports whether there was a new frame:
+
+```go
+var picture image.RGBA
+for range tick.C {
+	ok, err := cam.FrameInto(&picture)
+	if err != nil {
+		return err
+	}
+	if ok {
+		draw(&picture)
+	}
+}
+```
+
+- It reuses the picture's memory while the frame fits, and gives it new memory when the frame is larger. Either way it sets the picture's bounds to the frame's size, from the origin, and its stride to four bytes a pixel. When a phone turns, the picture turns with it.
+- It returns `false, nil` and leaves the picture alone when there is no new frame and while the camera is paused. `Frame` and `FrameInto` share the count of frames read, so a frame either one returned is not returned again.
+- A nil picture is an error, and the frame stays for the next call.
+- The picture is yours between calls. Copy it, or finish with it, before the next call, which overwrites it.
+
+Go then allocates nothing for a frame that fits. The browser still makes a new `ImageData` for every read, because a 2D canvas cannot read into an existing one. Checked with the mock browser under Node: the memory is reused, the size follows the picture, and the pixels match `Frame`'s. Not yet measured in a browser.
 
 ## Next: every frame, with its time
 

@@ -763,6 +763,76 @@ func TestFrameReturnsEachPresentedFrameOnce(t *testing.T) {
 	}
 }
 
+// FrameInto copies into the caller's picture, reusing its memory while the
+// frame fits, and follows the picture's size as a phone turns.
+func TestFrameIntoReusesTheCallersPicture(t *testing.T) {
+	c, mock := openMock(t, true)
+	present := func(n int) {
+		mock.Call("present", metadata(map[string]any{"presentedFrames": n, "captureTime": float64(n)}))
+	}
+	var dst image.RGBA
+	if ok, err := c.FrameInto(&dst); err != nil || !ok || dst.Rect != image.Rect(0, 0, 4, 2) || dst.Stride != 16 || len(dst.Pix) != 32 || dst.Pix[0] != 255 {
+		t.Fatalf("first frame: %v, %v, %v stride %d, %d bytes", ok, err, dst.Rect, dst.Stride, len(dst.Pix))
+	}
+	memory := &dst.Pix[0]
+	if ok, err := c.FrameInto(&dst); ok || err != nil {
+		t.Fatalf("the same frame twice: %v, %v", ok, err)
+	}
+	reads := mock.Get("reads").Int()
+	present(2)
+	if ok, err := c.FrameInto(&dst); !ok || err != nil || &dst.Pix[0] != memory || mock.Get("reads").Int() != reads+1 {
+		t.Fatalf("a frame of the same size: %v, %v, same memory %v", ok, err, &dst.Pix[0] == memory)
+	}
+	// The phone turns: a portrait picture within the same bounds, which
+	// still fits the memory.
+	mock.Get("video").Set("videoWidth", 4)
+	mock.Get("video").Set("videoHeight", 8)
+	present(3)
+	if ok, err := c.FrameInto(&dst); !ok || err != nil || dst.Rect != image.Rect(0, 0, 2, 4) || dst.Stride != 8 || len(dst.Pix) != 32 || &dst.Pix[0] != memory {
+		t.Fatalf("a turned frame: %v, %v, %v stride %d, same memory %v", ok, err, dst.Rect, dst.Stride, &dst.Pix[0] == memory)
+	}
+	// A picture too small for the frame gets new memory.
+	small := image.NewRGBA(image.Rect(5, 5, 6, 6))
+	present(4)
+	if ok, err := c.FrameInto(small); !ok || err != nil || small.Rect != image.Rect(0, 0, 2, 4) || len(small.Pix) != 32 {
+		t.Fatalf("into a small picture: %v, %v, %v, %d bytes", ok, err, small.Rect, len(small.Pix))
+	}
+	// A nil picture is an error and leaves the frame for the next call.
+	present(5)
+	if ok, err := c.FrameInto(nil); ok || err == nil {
+		t.Fatalf("a nil picture: %v, %v", ok, err)
+	}
+	if img, err := c.Frame(); img == nil || err != nil {
+		t.Fatalf("the frame a nil picture left: %v, %v", img, err)
+	}
+	// Paused, there is no frame and the picture is left alone.
+	c.Pause()
+	before := dst.Rect
+	if ok, err := c.FrameInto(&dst); ok || err != nil || dst.Rect != before {
+		t.Fatalf("paused: %v, %v, %v", ok, err, dst.Rect)
+	}
+	c.Close()
+	if ok, err := c.FrameInto(&dst); ok || !errors.Is(err, io.EOF) {
+		t.Fatalf("closed: %v, %v", ok, err)
+	}
+}
+
+// FrameInto applies the crop and the mirror as Frame does.
+func TestFrameIntoGivesFramesPixels(t *testing.T) {
+	c, mock := openWith(t, true, Options{Width: 8, Height: 8, Aspect: 1, Mirror: MirrorOn})
+	mock.Set("picture", true)
+	var dst image.RGBA
+	mock.Call("present", metadata(map[string]any{"presentedFrames": 1}))
+	if ok, err := c.FrameInto(&dst); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	mock.Call("present", metadata(map[string]any{"presentedFrames": 2}))
+	img, err := c.Frame()
+	if err != nil || img == nil || img.Rect != dst.Rect || string(img.Pix) != string(dst.Pix) {
+		t.Fatalf("Frame %v and FrameInto %v differ for the same picture: %v", img.Rect, dst.Rect, err)
+	}
+}
+
 func TestALostCameraCanBeResumed(t *testing.T) {
 	c, mock := openMock(t, false)
 	lost := mock.Get("stream")

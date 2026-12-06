@@ -853,10 +853,35 @@ func (c *Camera) Latest() (s Sample, err error) {
 func (c *Camera) Frame() (img *image.RGBA, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.poll()
+	return c.poll(nil)
 }
 
-func (c *Camera) poll() (img *image.RGBA, err error) {
+// FrameInto copies the newest camera frame into dst, as Frame does, and
+// reports whether there was one. It reuses dst's pixel memory when that
+// holds the frame and otherwise gives dst new memory. Either way it sets
+// dst's bounds to the frame's size, from the origin, and its stride to four
+// bytes a pixel, so dst changes size with the picture, as when a phone is
+// turned. It returns false and leaves dst alone when there is no frame
+// newer than the last one Frame or FrameInto returned, and while the camera
+// is paused. After Close it returns io.EOF, and ErrStreamLost when the
+// browser or the device ended capture. A nil dst is an error.
+//
+// Go then allocates nothing for a frame that fits. The browser still makes
+// a new ImageData for each read: a 2D canvas cannot read into an existing
+// one.
+func (c *Camera) FrameInto(dst *image.RGBA) (bool, error) {
+	if dst == nil {
+		return false, errors.New("ntcamera: FrameInto needs a picture to copy into")
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	img, err := c.poll(dst)
+	return img != nil, err
+}
+
+// poll reads the newest frame into dst, or a new image when dst is nil, if
+// it is newer than the last one read.
+func (c *Camera) poll(dst *image.RGBA) (img *image.RGBA, err error) {
 	defer catchJS(&err)
 	if idle, err := c.check(); idle {
 		return nil, err
@@ -866,15 +891,17 @@ func (c *Camera) poll() (img *image.RGBA, err error) {
 		return nil, nil
 	}
 	seq := c.seq
-	if img, err = c.read(); img != nil {
+	if img, err = c.read(dst); img != nil {
 		c.readSeq = seq
 	}
 	return img, err
 }
 
-// read copies the video's current picture, or returns nil before it has one.
-// One drawImage call crops, mirrors and scales it.
-func (c *Camera) read() (*image.RGBA, error) {
+// read copies the video's current picture into dst, reusing its memory when
+// that is large enough, or into a new image when dst is nil. It returns nil
+// before the video has a picture. One drawImage call crops, mirrors and
+// scales it.
+func (c *Camera) read(dst *image.RGBA) (*image.RGBA, error) {
 	vw, vh := c.video.Get("videoWidth").Int(), c.video.Get("videoHeight").Int()
 	if vw < 1 || vh < 1 {
 		return nil, nil
@@ -903,11 +930,24 @@ func (c *Camera) read() (*image.RGBA, error) {
 	}
 	c.graphics.Call("drawImage", c.video, crop.Min.X, crop.Min.Y, cw, ch, 0, 0, w, h)
 	data := c.graphics.Call("getImageData", 0, 0, w, h).Get("data")
-	img := image.NewRGBA(image.Rect(0, 0, w, h))
-	if data.Length() != len(img.Pix) || js.CopyBytesToGo(img.Pix, data) != len(img.Pix) {
+	n := w * h * 4
+	if data.Length() != n {
 		return nil, errors.New("ntcamera: incomplete canvas readback")
 	}
-	return img, nil
+	var pix []byte
+	if dst != nil && cap(dst.Pix) >= n {
+		pix = dst.Pix[:n]
+	} else {
+		pix = make([]byte, n)
+	}
+	if js.CopyBytesToGo(pix, data) != n {
+		return nil, errors.New("ntcamera: incomplete canvas readback")
+	}
+	if dst == nil {
+		dst = new(image.RGBA)
+	}
+	dst.Pix, dst.Stride, dst.Rect = pix, 4*w, image.Rect(0, 0, w, h)
+	return dst, nil
 }
 
 // Next waits for the next frame and returns it with its time. Where the
@@ -985,7 +1025,7 @@ func (c *Camera) Next(ctx context.Context) (Sample, error) {
 
 func (c *Camera) pollSample() (s Sample, err error) {
 	defer catchJS(&err)
-	if s.Image, err = c.poll(); s.Image == nil {
+	if s.Image, err = c.poll(nil); s.Image == nil {
 		return Sample{}, err
 	}
 	// The count of presented frames is unknown for a polled frame. The
@@ -1037,7 +1077,7 @@ func (c *Camera) presentedFrame(args []js.Value) (s Sample, err error) {
 		return s, ErrStreamLost
 	}
 	seq := c.seq
-	if s.Image, err = c.read(); s.Image == nil {
+	if s.Image, err = c.read(nil); s.Image == nil {
 		return Sample{}, err
 	}
 	c.readSeq = seq
