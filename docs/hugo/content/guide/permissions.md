@@ -46,6 +46,7 @@ default:
 - `PermissionRestricted` means the user cannot grant the camera. Capture reports it as `ErrPermissionDenied`, with a message that says the camera is restricted.
 - A refused session starts nothing and delivers no frame. It reads `Failed`, and `session.Failure()` matches `ErrPermissionDenied` with the text `ntcamera: camera permission denied`.
 - Without `NSCameraUsageDescription` in the app's Info.plist, iOS ends the app when it asks.
+- Listing cameras neither asks nor changes the permission. Whether iOS lists the cameras before the user has answered is not yet checked on a device, so ask first and list afterwards, or list again after asking when the list was empty. See [Cameras before permission](../ios/#cameras-before-permission).
 - On macOS both calls run the signed worker beside the host executable, as `ListDevices` does, and macOS attributes the prompt to its app bundle. When `ctx` ends, the worker is ended and the prompt stays up. This path is built but not yet run on a Mac.
 - Linux returns `ErrUnsupported` for both calls. The device node's file permissions decide when `StartSession` opens it.
 

@@ -51,6 +51,34 @@ For live capture, the containing app supplies a foreground UIKit or SwiftUI life
 4. To ask for the camera while the app loads, call `ntcamera.RequestPermission(ctx)` before starting the session. It shows the system prompt only if the user has not been asked, waits for the answer and never starts capture, so the later `StartSession` shows no prompt. `ntcamera.CameraPermission()` reads the answer without prompting. See [Asking before the camera is needed](../permissions/#asking-before-the-camera-is-needed). Without that step, the first capture asks, and the session reports `Loading` while it waits. Handle `Failed` in the status callback. Test `errors.Is(ntcamera.StatusError(status), ntcamera.ErrPermissionDenied)` to identify a refusal or a restricted camera.
 5. Pause when the app enters the background. Call `Play` when the user resumes capture and `Close` when the session ends. An interrupted session can temporarily stop delivering frames. If the session reports `Failed`, reopen the selected mode with `Reconfigure`. After a pause, call `Play` to resume. See [Session controls](../sessions/).
 
+### Cameras before permission
+
+Whether `ListDevices` lists the cameras before the user has been asked for the camera is **not yet settled on a device**. What is known:
+
+- **From the code.** `ListDevices` asks AVFoundation's discovery session for the video cameras, in the app's process. It does not ask for permission, does not read it, and opens no camera. Nothing in ntcamera makes the list depend on the permission; whether iOS hides cameras from discovery until the user has answered is up to iOS.
+- **From the Simulator.** The list is empty whatever the permission, because the Simulator has no camera, so it says nothing about this. It does show that listing leaves the permission as it was and shows no prompt.
+- **From the earlier device runs.** Discovery listed the cameras, but those runs did not record the permission at the time, so they do not settle it either.
+
+The safe order is to ask first: call `RequestPermission` while the program loads, then list and pick. A program that must list before asking can fall back like this when the list is empty:
+
+```go
+devices, err := ntcamera.ListDevices()
+if err == nil && len(devices) == 0 {
+	// Perhaps iOS lists no camera until the user has answered.
+	if p, _ := ntcamera.CameraPermission(); p == ntcamera.PermissionNotAsked {
+		if p, err := ntcamera.RequestPermission(ctx); err == nil && p == ntcamera.PermissionGranted {
+			devices, err = ntcamera.ListDevices()
+		}
+	}
+}
+front, ok := ntcamera.FindDevice(devices, ntcamera.PositionFront)
+if !ok {
+	// No front camera here, or the camera was refused: show a stand-in.
+}
+```
+
+An empty list once the permission is granted means there is no camera, as in the Simulator. Camera Check settles the question on a device: run it on a fresh install with `--expect-permission "not asked"`. Its log then says `discovery before permission: N cameras listed before the user was asked`, or fails with `no cameras listed on a device before the user was asked`. Adding `--ask` also lists again after the answer.
+
 ## Upright and mirrored frames
 
 By default a frame arrives as the camera's sensor gives it: landscape, and on an upright phone or tablet turned a quarter from the picture you would show. To have frames delivered upright and, for the front camera, mirrored, start the session with options:

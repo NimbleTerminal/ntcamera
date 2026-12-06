@@ -14,8 +14,13 @@ import (
 )
 
 // Exercise the Swift discovery bridge without requesting camera permission.
+// Run on a fresh install, with the permission not asked, it settles whether
+// discovery lists cameras before the user is asked.
 func TestIOSDiscovery(t *testing.T) {
-	permission, _ := CameraPermission()
+	permission, err := CameraPermission()
+	if err != nil {
+		t.Fatal(err)
+	}
 	devices, err := ListDevices()
 	if err != nil {
 		t.Fatal(err)
@@ -23,12 +28,22 @@ func TestIOSDiscovery(t *testing.T) {
 	for _, d := range devices {
 		t.Logf("camera %q: %v", d.Name, d.Position)
 	}
-	// Every iPhone and iPad has a camera. Run with the permission not asked
-	// to show that discovery lists them before the user is asked.
-	if len(devices) == 0 && !inSimulator() {
-		t.Fatalf("no cameras listed on a device, with camera permission %v", permission)
+	// Listing neither asks nor answers for the user.
+	if after, err := CameraPermission(); err != nil || after != permission {
+		t.Fatalf("camera permission %v before listing, %v (%v) after", permission, after, err)
 	}
 	t.Logf("%d cameras listed with camera permission %v", len(devices), permission)
+	switch {
+	case inSimulator():
+		t.Log("the Simulator has no camera, so this says nothing about discovery before permission")
+	case len(devices) == 0 && permission == PermissionNotAsked:
+		// Every iPhone and iPad has a camera.
+		t.Fatal("no cameras listed on a device before the user was asked: discovery waits for permission here")
+	case len(devices) == 0:
+		t.Fatalf("no cameras listed on a device, with camera permission %v", permission)
+	case permission == PermissionNotAsked:
+		t.Logf("discovery before permission: %d cameras listed before the user was asked", len(devices))
+	}
 	if front, ok := FindDevice(devices, PositionFront); ok {
 		t.Logf("front camera: %q", front.Name)
 	}
@@ -223,6 +238,12 @@ func TestIOSPermission(t *testing.T) {
 			t.Logf("RequestPermission gave up with the prompt unanswered after %v", time.Since(start).Round(time.Millisecond))
 		case err == nil && got != PermissionNotAsked:
 			t.Logf("RequestPermission: the person answered %v after %v", got, time.Since(start).Round(time.Millisecond))
+			// Compare with TestIOSDiscovery's count from before the answer.
+			if devices, err := ListDevices(); err == nil {
+				t.Logf("after the answer: %d cameras listed with camera permission %v", len(devices), got)
+			} else {
+				t.Errorf("ListDevices after the answer: %v", err)
+			}
 		default:
 			t.Fatalf("RequestPermission: %v, %v", got, err)
 		}
