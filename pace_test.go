@@ -3,6 +3,7 @@ package ntcamera
 import (
 	"errors"
 	"fmt"
+	"image"
 	"math"
 	"testing"
 	"time"
@@ -293,5 +294,57 @@ func TestCappedSessionAsksTheCameraForFewerFrames(t *testing.T) {
 	t.Logf("uncapped: %d frames delivered, camera asked %d times", delivered, asked)
 	if delivered < 12 {
 		t.Fatalf("uncapped: only %d frames in about a second", delivered)
+	}
+}
+
+// workerProcessHelper serves cam as a worker in another process does: no
+// capture option reaches it, and the host wraps the frames with
+// opts.hostPaced, as native_linux.go and native_darwin.go do. Those two
+// cannot run here without a worker and a camera.
+func workerProcessHelper(cam capture) helperFunc {
+	return func(_ WorkerConfig, mode Mode, opts captureOptions, onStatus func(ntmediabox.Status), onFrame func(ntmediabox.Frame)) (*ntmediabox.Client, error) {
+		return startInProcess(mode.Device, cam, captureOptions{}, onStatus, opts.hostPaced(onFrame)), nil
+	}
+}
+
+// With a worker in another process the worker samples every frame and the
+// host drops those over the cap; Play after Pause still delivers at once.
+func TestWorkerProcessSessionIsCappedOnTheHost(t *testing.T) {
+	start := func(cam capture, rate float64) (*Session, chan ntmediabox.Status, chan time.Time) {
+		statuses := make(chan ntmediabox.Status, 64)
+		frames := make(chan time.Time, 256)
+		s, err := startSession(workerProcessHelper(cam), WorkerConfig{}, Mode{"video0", "YUYV", 640, 480},
+			SessionOptions{Output: image.Pt(4, 3), MaxFrameRate: rate},
+			func(st ntmediabox.Status) { statuses <- st },
+			func(ntmediabox.Frame) { frames <- time.Now() })
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Close() })
+		return s, statuses, frames
+	}
+	cam := new(countingCapture)
+	s, statuses, frames := start(cam, 5)
+	waitFor(t, statuses, ntmediabox.Playing)
+	time.Sleep(time.Second)
+	s.Close() // returns once the worker has stopped, so cam.asked is settled
+	t.Logf("capped at 5 a second on the host: %d frames delivered, the worker sampled %d", len(frames), cam.asked)
+	if len(frames) > 8 || len(frames) < 3 || cam.asked < 20 {
+		t.Fatalf("at 5 a second for about a second: %d delivered, %d sampled", len(frames), cam.asked)
+	}
+
+	s, statuses, frames = start(new(testCapture), 1)
+	waitFor(t, statuses, ntmediabox.Playing)
+	receive(t, frames)
+	if err := s.Pause(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, statuses, ntmediabox.Paused)
+	played := time.Now()
+	if err := s.Play(); err != nil {
+		t.Fatal(err)
+	}
+	if wait := receive(t, frames).Sub(played); wait > 500*time.Millisecond {
+		t.Fatalf("the first frame after Play came %v later under a cap of one a second", wait)
 	}
 }

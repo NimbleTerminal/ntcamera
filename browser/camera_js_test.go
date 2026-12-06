@@ -506,6 +506,27 @@ func TestPauseAndCloseClearTheReadBackCanvas(t *testing.T) {
 	}
 }
 
+// A Resume that fails leaves no picture on the canvas either. Here the
+// browser ends capture and nothing reads a frame before Resume, which the
+// browser then refuses.
+func TestAFailedResumeLeavesTheCanvasEmpty(t *testing.T) {
+	c, mock := openMock(t, false)
+	canvas := mock.Get("canvas")
+	holds := func() bool { return mock.Get("canvasHolds").Bool() }
+	if img, err := c.Frame(); img == nil || err != nil || !holds() {
+		t.Fatalf("first frame: %v, %v; canvas holds a picture %v", img, err, holds())
+	}
+	mock.Get("track").Set("readyState", "ended")
+	mock.Get("stream").Set("active", false)
+	mock.Set("reject", "NotReadableError")
+	if err := c.Resume(context.Background()); !errors.Is(err, ErrCameraInUse) {
+		t.Fatalf("Resume refused by the browser: %v", err)
+	}
+	if holds() || canvas.Get("width").Int() != 0 || canvas.Get("height").Int() != 0 {
+		t.Fatalf("after a failed Resume the canvas is %dx%d, holds a picture %v", canvas.Get("width").Int(), canvas.Get("height").Int(), holds())
+	}
+}
+
 func TestNextWaitsThroughAPause(t *testing.T) {
 	c, mock := openMock(t, true)
 	done := startNext(context.Background(), c)

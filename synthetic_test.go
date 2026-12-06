@@ -4,6 +4,7 @@ import (
 	"image"
 	"image/color"
 	"runtime"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -116,15 +117,33 @@ func TestSyntheticSessionIsOptIn(t *testing.T) {
 	if _, err := StartSyntheticSession(Mode{SyntheticDevice, "BGRA", 64, 48}, SessionOptions{MaxFrameRate: -1}, nil, nil); err == nil {
 		t.Error("accepted a negative frame rate")
 	}
-	// StartSession treats the name as an unknown camera: an error here, and
-	// on iOS a session that fails with ErrDeviceUnavailable
-	// (TestIOSSyntheticSession).
+	// StartSession must treat the name exactly as it treats a camera ID that
+	// is not there, and never start the synthetic camera. What that answer
+	// is depends on the platform. On a host without a native backend, such
+	// as macOS built without its worker tag, every StartSession is
+	// ErrUnsupported, so here this shows only that the name gets that same
+	// answer. On Linux a BGRA mode is refused, and with the macOS worker tag
+	// the missing worker is reported, the same for both IDs. On iOS both
+	// start sessions that fail with ErrDeviceUnavailable, which
+	// TestIOSSyntheticSession checks inside Camera Check.
 	if runtime.GOOS != "ios" {
-		if s, err := StartSession(WorkerConfig{}, Mode{SyntheticDevice, "BGRA", 640, 480}, image.Point{}, nil, nil); err == nil {
+		var frames atomic.Int32
+		named := Mode{SyntheticDevice, "BGRA", 64, 48}
+		unknown := Mode{"ntcamera-no-such-camera", "BGRA", 64, 48}
+		count := func(ntmediabox.Frame) { frames.Add(1) }
+		s, err := StartSession(WorkerConfig{}, named, image.Point{}, nil, count)
+		if s != nil {
+			time.Sleep(100 * time.Millisecond)
 			s.Close()
-			t.Error("StartSession started a session on the synthetic camera's name")
+		}
+		_, want := StartSession(WorkerConfig{}, unknown, image.Point{}, nil, count)
+		if err == nil || want == nil || err.Error() != want.Error() || frames.Load() != 0 {
+			t.Errorf("StartSession on the synthetic camera's name: %v, %d frames; on an unknown ID: %v", err, frames.Load(), want)
 		}
 	}
+	// ListDevices lists no synthetic camera. Where it is unsupported, as on
+	// a host without a native backend, the list is empty and this shows
+	// nothing; Camera Check lists the cameras on iOS.
 	devices, _ := ListDevices()
 	for _, d := range devices {
 		if d.ID == SyntheticDevice {
@@ -172,7 +191,10 @@ func TestTestPatternAtEverySize(t *testing.T) {
 
 // checkTestPattern checks a synthetic frame shows its test pattern: white
 // at the left of the color bars and blue at the right, or the other way
-// round when mirrored, and the word drawn in white below them.
+// round when mirrored, and the word drawn in white below them. It looks for
+// the word only in the rows the word takes, the upper three fifths of the
+// band under the bars, where the frame counter's white cells never are, and
+// needs both white letters and the dark band between them.
 func checkTestPattern(t *testing.T, img *image.RGBA, mirrored bool) {
 	t.Helper()
 	b := img.Bounds()
@@ -185,16 +207,20 @@ func checkTestPattern(t *testing.T, img *image.RGBA, mirrored bool) {
 	if left != white || right != blue {
 		t.Fatalf("color bars: left %v, right %v; want %v and %v", left, right, white, blue)
 	}
-	text := 0
-	for y := b.Dy() * 3 / 4; y < b.Dy(); y++ {
+	bars := max(1, b.Dy()*3/4)
+	ink, band := 0, 0
+	for y := bars; y < bars+(b.Dy()-bars)*3/5; y++ {
 		for x := range b.Dx() {
-			if img.RGBAAt(x, y) == (color.RGBA{255, 255, 255, 255}) {
-				text++
+			switch img.RGBAAt(x, y) {
+			case color.RGBA{255, 255, 255, 255}:
+				ink++
+			case color.RGBA{16, 16, 16, 255}:
+				band++
 			}
 		}
 	}
-	if text == 0 {
-		t.Fatal("no lettering under the color bars")
+	if ink == 0 || band == 0 {
+		t.Fatalf("no lettering under the color bars: %d white and %d dark pixels where the word goes", ink, band)
 	}
 }
 
