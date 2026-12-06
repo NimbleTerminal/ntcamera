@@ -213,10 +213,11 @@ tasks:
       - for: [iphoneos, iphonesimulator]
         platforms: [darwin]
         cmd: mkdir -p bin && IOS_SDK={{.ITEM}} scripts/ios-go.sh test -c -tags ntcamera_avfoundation -o bin/camera-{{.ITEM}}.test .
-      # The bridge alone, for an app's own build: only its path on stdout.
+      # The bridge alone, for an app's own build: only its path on stdout,
+      # also with a CDPATH that would make a careless cd print.
       - for: [iphoneos, iphonesimulator]
         platforms: [darwin]
-        cmd: p=$(IOS_SDK={{.ITEM}} scripts/ios-go.sh --bridge bin/ios/{{.ITEM}}/libNTCameraCapture.a) && test -s "$p" && test "$p" = "$(pwd)/bin/ios/{{.ITEM}}/libNTCameraCapture.a"
+        cmd: p=$(CDPATH="$(pwd)" IOS_SDK={{.ITEM}} scripts/ios-go.sh --bridge bin/ios/{{.ITEM}}/libNTCameraCapture.a) && test -s "$p" && test "$p" = "$(pwd)/bin/ios/{{.ITEM}}/libNTCameraCapture.a"
       - task: picker-check
       - task: demo-check
       - task: build

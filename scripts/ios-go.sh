@@ -10,6 +10,9 @@
 # under the current directory; an existing directory gets the archive inside
 # it. Only the path goes to standard output.
 set -eu
+# With CDPATH set, cd can print the directory it chose, which would end up
+# in root and in the printed path.
+unset CDPATH
 root=$(cd "$(dirname "$0")/.." && pwd)
 sdk=${IOS_SDK:-iphoneos}
 case "$sdk" in
@@ -25,11 +28,8 @@ if [ "${1:-}" = "--bridge" ]; then
         exit 2
     fi
     bridge_only=1
+    # An empty OUT or IOS_BRIDGE_OUT counts as unset.
     out=${1:-${IOS_BRIDGE_OUT:-build/$sdk/libNTCameraCapture.a}}
-    if [ -z "$out" ]; then
-        echo "ios-go.sh: empty output path" >&2
-        exit 2
-    fi
     if [ -d "$out" ]; then
         out=${out%/}/libNTCameraCapture.a
     fi
@@ -45,7 +45,10 @@ if [ -n "$bridge_only" ]; then
     dir=$(dirname "$out")
     mkdir -p "$dir"
     cp "$build/libNTCameraCapture.a" "$out"
-    printf '%s/%s\n' "$(cd "$dir" && pwd)" "$(basename "$out")"
+    # An assignment, so that set -e stops on a failed cd instead of
+    # printing a wrong path.
+    absdir=$(cd "$dir" && pwd)
+    printf '%s/%s\n' "$absdir" "$(basename "$out")"
     exit 0
 fi
 export GOOS=ios GOARCH=arm64 CGO_ENABLED=1
