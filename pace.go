@@ -66,12 +66,23 @@ func (o SessionOptions) frameInterval() (time.Duration, error) {
 // process, which cannot be told the cap: the frames over it have already
 // been converted and sent, and are dropped on arrival. Frames arrive on one
 // goroutine, so the gate needs no lock.
-func paced(interval time.Duration, now func() time.Time, onFrame func(ntmediabox.Frame)) func(ntmediabox.Frame) {
+func paced(interval time.Duration, now func() time.Time, signals *backendSignals, onFrame func(ntmediabox.Frame)) func(ntmediabox.Frame) {
 	if interval <= 0 || onFrame == nil {
 		return onFrame
 	}
 	gate := frameGate{interval: interval}
+	var gen, restarts uint64
 	return func(f ntmediabox.Frame) {
+		// A new mode, or Play after Pause, starts the camera again, and
+		// its first frame comes at once, as in a backend's own gate.
+		r := restarts
+		if signals != nil {
+			r = signals.restarts.Load()
+		}
+		if f.Gen != gen || r != restarts {
+			gen, restarts = f.Gen, r
+			gate.reset()
+		}
 		if t := now(); gate.due(t) {
 			gate.pass(t)
 			onFrame(f)
@@ -81,5 +92,5 @@ func paced(interval time.Duration, now func() time.Time, onFrame func(ntmediabox
 
 // hostPaced is paced for the session's cap, timed by the clock.
 func (o captureOptions) hostPaced(onFrame func(ntmediabox.Frame)) func(ntmediabox.Frame) {
-	return paced(o.frameInterval, time.Now, onFrame)
+	return paced(o.frameInterval, time.Now, o.signals, onFrame)
 }

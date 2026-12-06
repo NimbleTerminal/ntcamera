@@ -211,7 +211,7 @@ func TestDecoderSkipsFramesOverTheCap(t *testing.T) {
 func TestPacedDropsFramesOnArrival(t *testing.T) {
 	clock := time.Unix(1000, 0)
 	got := 0
-	onFrame := paced(time.Second/15, func() time.Time { return clock }, func(ntmediabox.Frame) { got++ })
+	onFrame := paced(time.Second/15, func() time.Time { return clock }, nil, func(ntmediabox.Frame) { got++ })
 	for i := range 90 {
 		clock = time.Unix(1000, 0).Add(time.Duration(i) * time.Second / 30)
 		onFrame(ntmediabox.Frame{Seq: uint64(i + 1)})
@@ -219,8 +219,52 @@ func TestPacedDropsFramesOnArrival(t *testing.T) {
 	if got < 45 || got > 46 {
 		t.Fatalf("%d of 90 frames at a 15 a second cap", got)
 	}
-	if paced(0, time.Now, nil) != nil {
+	if paced(0, time.Now, nil, nil) != nil {
 		t.Fatal("a nil callback was wrapped")
+	}
+}
+
+// The host's gate starts afresh for a new mode and after Play, as the
+// backend's does, so the first frame of either is not dropped.
+func TestPacedStartsAfreshForANewModeOrPlay(t *testing.T) {
+	clock := time.Unix(1000, 0)
+	signals := new(backendSignals)
+	var got []uint64
+	onFrame := paced(time.Second, func() time.Time { return clock }, signals, func(f ntmediabox.Frame) { got = append(got, f.Seq) })
+	for _, f := range []struct {
+		gen  uint64
+		play bool
+	}{
+		{1, false}, // the first frame
+		{1, false}, // within the slot: dropped
+		{2, false}, // a new mode's first frame
+		{2, false}, // within the slot: dropped
+		{2, true},  // the first frame after Play
+		{2, false}, // within the slot: dropped
+	} {
+		if f.play {
+			signals.restarts.Add(1)
+		}
+		clock = clock.Add(100 * time.Millisecond)
+		onFrame(ntmediabox.Frame{Gen: f.gen, Seq: uint64(len(got) + 100*int(f.gen))})
+	}
+	if len(got) != 3 || got[0] != 100 || got[1] != 201 || got[2] != 202 {
+		t.Fatalf("delivered %v, want the first frame, the new mode's first and the first after Play", got)
+	}
+}
+
+// Play after Pause tells the host's gate; Play on a playing session does not.
+func TestPlayAfterPauseCountsAsARestart(t *testing.T) {
+	session, statuses := pipeSession(t, new(testCapture), Mode{"video0", "YUYV", 640, 480})
+	waitFor(t, statuses, ntmediabox.Playing)
+	if err := session.Play(); err != nil || session.signals.restarts.Load() != 0 {
+		t.Fatalf("Play on a playing session: %v, %d restarts", err, session.signals.restarts.Load())
+	}
+	if err := session.Pause(); err != nil {
+		t.Fatal(err)
+	}
+	if err := session.Play(); err != nil || session.signals.restarts.Load() != 1 {
+		t.Fatalf("Play after Pause: %v, %d restarts", err, session.signals.restarts.Load())
 	}
 }
 

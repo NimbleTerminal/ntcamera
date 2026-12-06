@@ -127,7 +127,7 @@ session, err := ntcamera.StartSessionWithOptions(ntcamera.WorkerConfig{}, mode, 
 ```
 
 - On iOS and iPadOS the capture code skips a frame over the cap before it converts it, so a skipped frame costs no conversion, no copy and no memory. On Linux and macOS the worker runs in another process and cannot be told the cap: it still converts and sends every frame, and the host drops those over the cap as they arrive.
-- The cap is an average over the capture code's 30-a-second tick. Frames are dropped, never delayed or queued. A cap of 15 delivers every other tick; a cap of 20 delivers two ticks in three, so two frames can be a thirtieth of a second apart. After a pause, the first frame comes at once.
+- The cap is an average over the capture code's 30-a-second tick. Frames are dropped, never delayed or queued. A cap of 15 delivers every other tick; a cap of 20 delivers two ticks in three, so two frames can be a thirtieth of a second apart. The first frame after `Play` resumes a paused session, and the first frame of a new mode from `Reconfigure`, come at once: the capture code starts its gate afresh when the camera starts, and on Linux and macOS the host's gate starts afresh on `Play` and on a new generation.
 - On ticks the cap skips, the capture code still asks AVFoundation whether the session is running, so a camera that stops by itself reads `Failed` within a thirtieth of a second, whatever the cap.
 - A negative, infinite or NaN rate, or one below one frame an hour, is an error from `StartSessionWithOptions`. Zero means no cap.
 

@@ -78,6 +78,9 @@ type interrupter interface {
 // beside the media protocol. A worker in another process sets nothing.
 type backendSignals struct {
 	interruption atomic.Int32
+	// restarts counts the Play calls that turned a paused session on
+	// again, so a rate gate on the host can start afresh.
+	restarts atomic.Uint64
 }
 
 // Interruption reports whether the system has interrupted this playing

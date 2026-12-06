@@ -355,6 +355,11 @@ func (s *Session) command(stopped bool, send func() error) error {
 	defer s.mu.Unlock()
 	err := send()
 	if err == nil {
+		// Play turning a paused session on again tells a rate gate on
+		// the host to let the first frame through.
+		if s.stopped && !stopped && s.signals != nil {
+			s.signals.restarts.Add(1)
+		}
 		s.stopped = stopped
 	}
 	return err
