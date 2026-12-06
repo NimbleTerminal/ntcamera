@@ -416,6 +416,41 @@ func TestIOSStopsCapture(t *testing.T) {
 	report("Stop", ntmediabox.Idle, l.Stop)
 }
 
+// A session capped at 10 frames a second delivers about 30 frames in three
+// seconds, against what the same camera gives uncapped. That the frames
+// over the cap are dropped before conversion is checked by unit tests; this
+// checks the cap holds with a real camera. Run it in a lit room: a camera
+// slowed by the dark below 10 frames a second fails it.
+func TestIOSFrameRateCap(t *testing.T) {
+	if os.Getenv("NTCAMERA_TEST_CAMERA") != "1" {
+		t.Skip("requires a physical camera and user consent")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	count := func(rate float64) int64 {
+		t.Helper()
+		l := startLive(t, ctx, "default", SessionOptions{MaxFrameRate: rate}, image.Pt(640, 480))
+		if _, ok := l.waitFrame(t, ctx, firstFrame, func(image.Point) bool { return true }); !ok {
+			t.Fatal("no frame")
+		}
+		before := l.frames.Load()
+		time.Sleep(3 * time.Second)
+		n := l.frames.Load() - before
+		if err := l.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	free, capped := count(0), count(10)
+	t.Logf("frames in 3 s: %d uncapped, %d capped at 10 a second", free, capped)
+	if capped < 24 || capped > 32 {
+		t.Errorf("capped at 10 a second: %d frames in 3 s, want 24 to 32", capped)
+	}
+	if free <= capped {
+		t.Errorf("uncapped, %d frames in 3 s, not more than capped, %d", free, capped)
+	}
+}
+
 // On an iPad, Split View, Slide Over and Stage Manager can take the camera
 // from an app that stays visible. Log what a program sees, each second and
 // at each scene and capture session event, through the steps the person
