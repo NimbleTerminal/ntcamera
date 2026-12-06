@@ -58,7 +58,7 @@ for range tick.C {
 }
 ```
 
-- It reuses the picture's memory while the frame fits, and gives it new memory when the frame is larger. Either way it sets the picture's bounds to the frame's size, from the origin, and its stride to four bytes a pixel. When a phone turns, the picture turns with it.
+- It reuses the picture's memory only when the picture owns it as packed rows covering exactly its bounds, as `image.NewRGBA` makes them, and the frame is no larger than the picture. It never writes past `len(picture.Pix)`. Otherwise it gives the picture new memory and leaves the old memory alone: a `SubImage`, whose memory belongs to its parent, or a slice whose capacity runs past its length, is never written outside its own pixels. Either way it sets the picture's bounds to the frame's size, from the origin, and its stride to four bytes a pixel. When a phone turns, the picture turns with it and keeps its memory, since the frame's size in bytes is the same; a larger frame after a smaller one takes new memory.
 - It returns `false, nil` and leaves the picture alone when there is no new frame and while the camera is paused. `Frame` and `FrameInto` share the count of frames read, so a frame either one returned is not returned again.
 - A nil picture is an error, and the frame stays for the next call.
 - The picture is yours between calls. Copy it, or finish with it, before the next call, which overwrites it.

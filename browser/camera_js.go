@@ -914,11 +914,16 @@ func (c *Camera) Frame() (img *image.RGBA, err error) {
 }
 
 // FrameInto copies the newest camera frame into dst, as Frame does, and
-// reports whether there was one. It reuses dst's pixel memory when that
-// holds the frame and otherwise gives dst new memory. Either way it sets
-// dst's bounds to the frame's size, from the origin, and its stride to four
-// bytes a pixel, so dst changes size with the picture, as when a phone is
-// turned. It returns false and leaves dst alone when there is no frame
+// reports whether there was one. It reuses dst's pixel memory only when dst
+// owns it as packed rows that cover exactly its bounds, as image.NewRGBA
+// makes them (Stride is four bytes times the width and len(Pix) is Stride
+// times the height), and the frame is no larger than dst. It never writes
+// past len(dst.Pix). Otherwise, as for a SubImage, whose memory belongs to
+// its parent, it gives dst new memory and leaves the old memory untouched.
+// Either way it sets dst's bounds to the frame's size, from the origin, and
+// its stride to four bytes a pixel, so dst changes size with the picture,
+// as when a phone is turned: a frame the same size as the last reuses the
+// memory, and a larger one after a smaller one takes new memory. It returns false and leaves dst alone when there is no frame
 // newer than the last one Frame or FrameInto returned, and while the camera
 // is paused. After Close it returns io.EOF, and ErrStreamLost when the
 // browser or the device ended capture. A nil dst is an error.
@@ -991,8 +996,12 @@ func (c *Camera) read(dst *image.RGBA) (*image.RGBA, error) {
 	if data.Length() != n {
 		return nil, errors.New("ntcamera: incomplete canvas readback")
 	}
+	// Reuse only pixels dst owns: packed rows that cover exactly its bounds,
+	// as image.NewRGBA makes them, and never past their length. A SubImage
+	// shares its parent's memory and a slice's capacity can run past its
+	// length, so neither is written beyond the picture's own pixels.
 	var pix []byte
-	if dst != nil && cap(dst.Pix) >= n {
+	if dst != nil && dst.Stride == 4*dst.Rect.Dx() && len(dst.Pix) == dst.Stride*dst.Rect.Dy() && n <= len(dst.Pix) {
 		pix = dst.Pix[:n]
 	} else {
 		pix = make([]byte, n)

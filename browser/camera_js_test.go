@@ -880,6 +880,64 @@ func TestFrameIntoGivesFramesPixels(t *testing.T) {
 	}
 }
 
+// FrameInto writes only into pixels the picture owns. A SubImage shares its
+// parent's memory, and a slice's capacity can run past its length into
+// memory that belongs to something else: neither may be written beyond the
+// picture's own packed pixels.
+func TestFrameIntoNeverWritesOutsideThePicture(t *testing.T) {
+	c, mock := openMock(t, true)
+	present := func(n int) {
+		mock.Call("present", metadata(map[string]any{"presentedFrames": n}))
+	}
+	untouched := func(name string, pix []byte, want byte) {
+		t.Helper()
+		for i, p := range pix {
+			if p != want {
+				t.Fatalf("%s: byte %d changed to %d", name, i, p)
+			}
+		}
+	}
+	// A SubImage inside an 8×8 parent: the frame (4×2) would fit in its
+	// capacity, which runs to the parent's end.
+	parent := image.NewRGBA(image.Rect(0, 0, 8, 8))
+	for i := range parent.Pix {
+		parent.Pix[i] = 7
+	}
+	sub := parent.SubImage(image.Rect(2, 2, 6, 6)).(*image.RGBA)
+	if ok, err := c.FrameInto(sub); !ok || err != nil || sub.Rect != image.Rect(0, 0, 4, 2) || len(sub.Pix) != 32 {
+		t.Fatalf("into a SubImage: %v, %v, %v, %d bytes", ok, err, sub.Rect, len(sub.Pix))
+	}
+	untouched("the SubImage's parent", parent.Pix, 7)
+	sub.Pix[0] = 99
+	untouched("the parent after writing the SubImage", parent.Pix, 7)
+	// A band of whole rows, packed in stride but with the parent's rows
+	// below it in its length.
+	band := parent.SubImage(image.Rect(0, 0, 8, 2)).(*image.RGBA)
+	present(2)
+	if ok, err := c.FrameInto(band); !ok || err != nil {
+		t.Fatalf("into a band: %v, %v", ok, err)
+	}
+	untouched("the band's parent", parent.Pix, 7)
+	// A slice whose capacity runs past its length.
+	buf := make([]byte, 64)
+	for i := range buf {
+		buf[i] = 0xAB
+	}
+	short := &image.RGBA{Pix: buf[:4:64], Stride: 4, Rect: image.Rect(0, 0, 1, 1)}
+	present(3)
+	if ok, err := c.FrameInto(short); !ok || err != nil || len(short.Pix) != 32 {
+		t.Fatalf("into a short slice: %v, %v, %d bytes", ok, err, len(short.Pix))
+	}
+	untouched("the memory past a short slice", buf, 0xAB)
+	// A packed picture larger than the frame is reused, within its length.
+	big := image.NewRGBA(image.Rect(0, 0, 4, 4))
+	memory := &big.Pix[0]
+	present(4)
+	if ok, err := c.FrameInto(big); !ok || err != nil || &big.Pix[0] != memory || len(big.Pix) != 32 || big.Rect != image.Rect(0, 0, 4, 2) {
+		t.Fatalf("into a larger packed picture: %v, %v, same memory %v, %d bytes, %v", ok, err, &big.Pix[0] == memory, len(big.Pix), big.Rect)
+	}
+}
+
 // tapFromTheEventLoop has JavaScript call handler from a task of its own,
 // as a browser calls a click handler, and records into the global named
 // after what check returns at the moment handler has returned to
