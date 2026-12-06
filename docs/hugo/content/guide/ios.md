@@ -66,14 +66,17 @@ devices, err := ntcamera.ListDevices()
 if err == nil && len(devices) == 0 {
 	// Perhaps iOS lists no camera until the user has answered.
 	if p, _ := ntcamera.CameraPermission(); p == ntcamera.PermissionNotAsked {
-		if p, err := ntcamera.RequestPermission(ctx); err == nil && p == ntcamera.PermissionGranted {
+		var answer ntcamera.Permission
+		answer, err = ntcamera.RequestPermission(ctx)
+		if err == nil && answer == ntcamera.PermissionGranted {
 			devices, err = ntcamera.ListDevices()
 		}
 	}
 }
 front, ok := ntcamera.FindDevice(devices, ntcamera.PositionFront)
-if !ok {
-	// No front camera here, or the camera was refused: show a stand-in.
+if err != nil || !ok {
+	// Listing or asking failed, there is no front camera here, or the
+	// camera was refused: show a stand-in.
 }
 ```
 
@@ -131,7 +134,7 @@ session, err := ntcamera.StartSessionWithOptions(ntcamera.WorkerConfig{}, mode, 
 - On ticks the cap skips, the capture code still asks AVFoundation whether the session is running, so a camera that stops by itself reads `Failed` within a thirtieth of a second, whatever the cap.
 - A negative, infinite or NaN rate, or one below one frame an hour, is an error from `StartSessionWithOptions`. Zero means no cap.
 
-A delivered frame takes three frame-sized buffers: the conversion from the camera's buffer, the message that carries it to the host, and the host's picture. The conversion now reuses its buffer from frame to frame, so that one is no longer allocated per frame. The other two are made by ntmediabox v0.2.0 for every frame it carries, so ntcamera cannot yet deliver into a picture the program supplies. Before this change a 30-frame second of 720×1280 frames allocated about 330 MB; with the reused conversion and a cap of 15, about 110 MB.
+A delivered frame takes three frame-sized buffers: the conversion from the camera's buffer, the message that carries it to the host, and the host's picture. The conversion now reuses its buffer from frame to frame, so that one is no longer allocated per frame. The other two are made by ntmediabox v0.2.0 for every frame it carries, so ntcamera cannot yet deliver into a picture the program supplies. By arithmetic, not measured: at 30 frames a second, three 3.7 MB buffers a frame for 720×1280 come to about 330 MB allocated a second; with the reused conversion and a cap of 15, two buffers a frame at 15 frames a second come to about 110 MB.
 
 Checked by tests on a Mac with stand-in cameras: the cap's average and its handling of a late tick or a gap, that a capped session asks its camera for no more frames than it delivers, and that the reused buffer gives the same pixels with no allocation per frame. Not yet run on a device: the plain Camera Check run now counts the frames from the default camera over three seconds uncapped and capped at 10, and fails unless the capped count is 24 to 32 and below the uncapped one.
 
