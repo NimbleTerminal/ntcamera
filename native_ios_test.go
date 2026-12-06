@@ -368,6 +368,39 @@ func TestIOSWithoutCamera(t *testing.T) {
 	}
 }
 
+// The synthetic camera runs inside an app as it does anywhere. Its name
+// alone does not give it to StartSession, which looks for a camera by that
+// ID, finds none and fails without asking for permission.
+func TestIOSSyntheticSession(t *testing.T) {
+	checkSyntheticSession(t)
+	before, _ := CameraPermission()
+	failures := make(chan error, 1)
+	s, err := StartSession(WorkerConfig{}, Mode{Device: SyntheticDevice, Format: "BGRA", Width: 640, Height: 480}, image.Point{}, func(status ntmediabox.Status) {
+		if err := StatusError(status); err != nil {
+			select {
+			case failures <- err:
+			default:
+			}
+		}
+	}, func(ntmediabox.Frame) { t.Error("StartSession delivered a frame for the synthetic camera's name") })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	select {
+	case err := <-failures:
+		if !errors.Is(err, ErrDeviceUnavailable) {
+			t.Fatalf("StartSession on the synthetic camera's name: %v", err)
+		}
+		t.Logf("StartSession on the synthetic camera's name: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatalf("no failure from StartSession on the synthetic camera's name; state %v", s.State())
+	}
+	if after, _ := CameraPermission(); after != before {
+		t.Fatalf("camera permission changed from %v to %v", before, after)
+	}
+}
+
 // inSimulator reports a run in the iOS Simulator, which has no camera. The
 // Simulator runner says so, and the Simulator names its device.
 func inSimulator() bool {

@@ -7,6 +7,8 @@ weight: 70
 
 A `Session` controls one native camera for its lifetime. To use a different camera, close the session and start another.
 
+To test a program's session code where there is no camera, `StartSyntheticSession` starts a session on a test pattern drawn in the program, on any platform. It is used only when a program asks for it. See [A synthetic camera for testing](../ios/#a-synthetic-camera-for-testing).
+
 ## Controls
 
 | Call | Effect |

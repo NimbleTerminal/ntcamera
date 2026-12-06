@@ -179,10 +179,7 @@ func pipeSessionWith(t *testing.T, cam capture, mode Mode, opts SessionOptions, 
 // once the backend has finished.
 func pipeHelper(cam capture) helperFunc {
 	return func(_ WorkerConfig, mode Mode, opts captureOptions, onStatus func(ntmediabox.Status), onFrame func(ntmediabox.Frame)) (*ntmediabox.Client, error) {
-		host, worker := net.Pipe()
-		done := make(chan struct{})
-		go func() { defer close(done); defer worker.Close(); _ = serveWith(worker, mode.Device, cam, opts) }()
-		return ntmediabox.NewClientWithKill(host, onStatus, onFrame, func() { <-done }), nil
+		return startInProcess(mode.Device, cam, opts, onStatus, onFrame), nil
 	}
 }
 

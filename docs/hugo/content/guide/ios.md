@@ -182,6 +182,27 @@ if err == nil && len(devices) == 0 {
 }
 ```
 
+### A synthetic camera for testing
+
+To test a program's session path where there is no camera, start a session on the synthetic camera. It is a test pattern that ntcamera draws in the program, and it runs in the Simulator, on a device, and on any other platform, including a build machine's tests:
+
+```go
+var session *ntcamera.Session
+if useTestPattern { // the program's own switch: a flag, a build tag, a test
+	session, err = ntcamera.StartSyntheticSession(
+		ntcamera.Mode{Device: ntcamera.SyntheticDevice, Format: "BGRA", Width: 1280, Height: 720},
+		opts, onStatus, onFrame)
+} else {
+	session, err = ntcamera.StartSessionWithOptions(ntcamera.WorkerConfig{}, mode, opts, onStatus, onFrame)
+}
+```
+
+- **Only by asking for it.** Nothing switches to the synthetic camera by itself. `ListDevices` never lists it, so `FindDevice` never returns it. `StartSession` given its name looks for a camera with that ID like any other, finds none and fails with `ErrDeviceUnavailable` without asking for permission. A program decides, in its own code, when to use it.
+- **Plainly not a camera.** Each frame shows seven color bars over the word SYNTHETIC, a black square that moves a step each frame, and along the bottom a strip of 16 cells that counts the frames delivered in binary, white for one.
+- **The same session.** It returns a `*Session` like any other. It reads `Playing` once started, `Paused` after `Pause`, `Idle` after `Stop`; it delivers frames at most 30 a second tagged with the generation; `Reconfigure` accepts any BGRA size up to 4096 a side; `Close` ends it. `Output`, `Mirror` and `MaxFrameRate` apply as for a camera, and `Upright` leaves the pattern as drawn, as for an external camera. It never asks for permission and never fails by itself, so a program's handling of a refusal or a missing camera is tested with the real `StartSession` in the Simulator.
+
+Checked by `TestSyntheticSession` on a Mac and by `TestIOSSyntheticSession` inside Camera Check in the Simulator: start, frames showing the pattern with an advancing counter, pause with no frame after `Paused`, play, a new size, stop and close, and that `StartSession` given the name fails with `ErrDeviceUnavailable`.
+
 `task test-ios-simulator` checks all of this. It creates an iPad Simulator, installs Camera Check, runs the package tests inside it once with the camera permission not asked, denied and granted (set with `xcrun simctl privacy`), and once more to see `RequestPermission` give up on an unanswered prompt, then deletes the Simulator. It needs no device and no signing identity. Measured at commit `e9bbe75` with Xcode 27.2 and the iOS 27.2 runtime on an iPad Pro 13-inch (M5) Simulator: every result in the table above, a failed session in 34 to 37 ms, `RequestPermission` giving up after 3 seconds on the unanswered prompt, and the interface orientation read as portrait.
 
 ## Sign and distribute the app

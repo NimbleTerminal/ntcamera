@@ -145,12 +145,12 @@ type SessionOptions struct {
 	Mirror bool
 	// MaxFrameRate caps the frames delivered a second, on average. Frames
 	// over the cap are dropped, never delayed. Zero delivers every frame
-	// the worker samples, at most 30 a second. On iOS and iPadOS the
-	// backend drops a frame before it converts or copies it, so a program
-	// that takes 15 frames a second pays for 15. A worker in another
-	// process, on Linux and macOS, still converts and sends every frame,
-	// and the host drops those over the cap as they arrive. A negative,
-	// infinite or NaN rate is an error.
+	// the worker samples, at most 30 a second. On iOS and iPadOS, and for
+	// the synthetic camera, the backend drops a frame before it converts
+	// or copies it, so a program that takes 15 frames a second pays for
+	// 15. A worker in another process, on Linux and macOS, still converts
+	// and sends every frame, and the host drops those over the cap as they
+	// arrive. A negative, infinite or NaN rate is an error.
 	MaxFrameRate float64
 }
 
