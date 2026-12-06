@@ -527,6 +527,46 @@ func TestAFailedResumeLeavesTheCanvasEmpty(t *testing.T) {
 	}
 }
 
+// When the browser or the device ends capture, the last picture read is
+// cleared as soon as a read finds the stream lost, not only on Pause, Close
+// or Resume: by Frame, by Latest, and by Next in a frame callback.
+func TestALostStreamClearsTheReadBackCanvas(t *testing.T) {
+	for _, read := range []string{"Frame", "Latest", "Next"} {
+		c, mock := openMock(t, true)
+		canvas := mock.Get("canvas")
+		holds := func() bool { return mock.Get("canvasHolds").Bool() }
+		if img, err := c.Frame(); img == nil || err != nil || !holds() {
+			t.Fatalf("%s: first frame: %v, %v; canvas holds a picture %v", read, img, err, holds())
+		}
+		var err error
+		switch read {
+		case "Frame":
+			mock.Get("stream").Set("active", false)
+			_, err = c.Frame()
+		case "Latest":
+			mock.Get("stream").Set("active", false)
+			_, err = c.Latest()
+		case "Next":
+			done := startNext(context.Background(), c)
+			mock.Get("stream").Set("active", false)
+			mock.Call("present", metadata(map[string]any{"presentedFrames": 2}))
+			select {
+			case r := <-done:
+				err = r.err
+			case <-time.After(2 * time.Second):
+				t.Fatal("Next did not return")
+			}
+		}
+		if !errors.Is(err, ErrStreamLost) {
+			t.Fatalf("%s on a lost stream: %v", read, err)
+		}
+		if holds() || canvas.Get("width").Int() != 0 || canvas.Get("height").Int() != 0 {
+			t.Fatalf("%s on a lost stream left the canvas %dx%d, holding a picture %v", read, canvas.Get("width").Int(), canvas.Get("height").Int(), holds())
+		}
+		c.Close()
+	}
+}
+
 func TestNextWaitsThroughAPause(t *testing.T) {
 	c, mock := openMock(t, true)
 	done := startNext(context.Background(), c)

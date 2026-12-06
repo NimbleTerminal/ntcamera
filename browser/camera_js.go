@@ -592,8 +592,13 @@ func (c *Camera) release() {
 		stopTracks(stream)
 	}
 	c.video.Set("srcObject", js.Null())
-	// Setting a canvas's size clears it, and one of no size keeps no
-	// pixels. The next read sizes it again.
+	c.clearCanvas()
+}
+
+// clearCanvas lets go of the last picture read. Setting a canvas's size
+// clears it, and one of no size keeps no pixels. The next read sizes it
+// again. The caller holds mu.
+func (c *Camera) clearCanvas() {
 	c.canvas.Set("width", 0)
 	c.canvas.Set("height", 0)
 }
@@ -808,7 +813,7 @@ type stamp struct {
 
 // check reports why the camera has no picture now: io.EOF once closed,
 // ErrStreamLost when capture ended by itself, and idle while it is paused or
-// starting.
+// starting. A lost stream also clears the last picture read.
 func (c *Camera) check() (idle bool, err error) {
 	switch {
 	case c.closed:
@@ -816,6 +821,7 @@ func (c *Camera) check() (idle bool, err error) {
 	case c.paused || c.starting:
 		return true, nil
 	case !c.stream.Get("active").Bool():
+		c.clearCanvas()
 		return true, ErrStreamLost
 	}
 	c.wake()
@@ -1140,6 +1146,7 @@ func (c *Camera) presentedFrame(args []js.Value) (s Sample, err error) {
 		return s, nil
 	}
 	if !c.stream.Get("active").Bool() {
+		c.clearCanvas()
 		return s, ErrStreamLost
 	}
 	seq := c.seq

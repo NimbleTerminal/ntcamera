@@ -77,7 +77,7 @@ A phone held upright delivers a portrait picture whatever was asked, and changes
 
 The video element stays the same across a pause, so code that holds `cam.Video()` keeps working after `Resume`.
 
-`Frame`, `FrameInto` and `Next` read pixels through a 2D canvas that the package creates and never attaches to the page. It holds the last picture read until the next one. A program cannot reach it, so `Pause` and `Close` clear it, by setting its size to zero, which also gives back its memory; the next read sizes it again. The video element shows nothing once its stream is detached. Checked with the mock browser under Node.
+`Frame`, `FrameInto` and `Next` read pixels through a 2D canvas that the package creates and never attaches to the page. It holds the last picture read until the next one. A program cannot reach it, so `Pause`, `Close` and a failed `Resume` clear it, and so does any read that finds the stream lost (`Frame`, `FrameInto`, `Latest` or `Next` returning `ErrStreamLost`). Clearing sets its size to zero, which also gives back its memory; the next read sizes it again. The video element shows nothing once its stream is detached. Checked with the mock browser under Node.
 
 If the context expires while the permission prompt is open, a grant that arrives later is stopped at once. The camera does not turn on behind a call that already gave up.
 
