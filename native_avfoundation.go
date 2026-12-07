@@ -83,23 +83,19 @@ func (c *avCamera) Release() error {
 // which need not be the size asked for (see avFrames.frame).
 func (c *avCamera) Frame(boxW, boxH int) ([]byte, int, int, error) {
 	var data unsafe.Pointer
-	var raw [8]C.intptr_t
+	var raw [avLayoutSlots]C.intptr_t
 	sample := C.ntcam_take_buffer(c.ptr, &data, &raw[0])
 	if sample != nil {
 		defer C.ntcam_return(sample)
 	}
-	if raw[0] == 0 {
+	var numbers [avLayoutSlots]int
+	for i, n := range raw {
+		numbers[i] = int(n)
+	}
+	l, ok := avLayoutOf(numbers, sample != nil, data != nil)
+	if !ok {
 		return nil, 0, 0, c.alive()
 	}
-	l := avLayout{
-		format: uint32(raw[1]), width: int(raw[2]), height: int(raw[3]),
-		stride: int(raw[4]), size: int(raw[5]), rotation: int(raw[6]), lock: int(raw[7]),
-	}
-	if sample == nil && l.lock == 0 {
-		// The bridge kept the buffer without saying why.
-		l.lock = -1
-	}
-	l.unmapped = sample != nil && data == nil
 	return c.frames.frame(l, func(n int) []byte { return unsafe.Slice((*byte)(data), n) }, currentInterfaceOrientation, boxW, boxH)
 }
 

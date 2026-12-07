@@ -4,6 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"math"
+	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -419,4 +422,67 @@ func FuzzAVFrame(f *testing.F) {
 			t.Fatalf("%+v into %dx%d: %dx%d with %d bytes", l, boxW, boxH, w, h, len(pix))
 		}
 	})
+}
+
+// The bridge's numbers become a layout as the cgo backend reads them: no
+// buffer at all, a buffer handed back and mapped, a buffer kept back with
+// or without its lock's CVReturn, one handed back without an address, and
+// one handed back though the numbers say there was none.
+func TestAVLayoutOfTheBridgesNumbers(t *testing.T) {
+	numbers := func(taken, format, width, height, stride, size, rotation, lock int) [avLayoutSlots]int {
+		var raw [avLayoutSlots]int
+		raw[avSlotTaken], raw[avSlotFormat], raw[avSlotWidth], raw[avSlotHeight] = taken, format, width, height
+		raw[avSlotStride], raw[avSlotSize], raw[avSlotRotation], raw[avSlotLock] = stride, size, rotation, lock
+		return raw
+	}
+	if l, ok := avLayoutOf([avLayoutSlots]int{}, false, false); ok {
+		t.Fatalf("no buffer read as %+v", l)
+	}
+	l, ok := avLayoutOf(numbers(1, fourCCBGRA, 16, 9, 64, 576, 90, 0), true, true)
+	if want := (avLayout{format: fourCCBGRA, width: 16, height: 9, stride: 64, size: 576, rotation: 90}); !ok || l != want {
+		t.Fatalf("a mapped buffer read as %+v, %v; want %+v", l, ok, want)
+	}
+	for _, c := range []struct {
+		name           string
+		raw            [avLayoutSlots]int
+		handed, mapped bool
+		want           string
+	}{
+		{"lock failed", numbers(1, fourCCBGRA, 16, 9, 64, 576, 0, -6660), false, false, "CVReturn -6660"},
+		{"kept back without a reason", numbers(1, fourCCBGRA, 16, 9, 64, 576, 0, 0), false, false, "CVReturn -1"},
+		{"no address", numbers(1, fourCCBGRA, 16, 9, 64, 576, 0, 0), true, false, "gave no address"},
+		{"handed back with no numbers", [avLayoutSlots]int{}, true, true, "pixel format 0x00000000"},
+		{"an angle that is no number", numbers(1, fourCCBGRA, 16, 9, 64, 576, avRotationNotFinite, 0), true, true, "an angle that is not a finite number"},
+	} {
+		l, ok := avLayoutOf(c.raw, c.handed, c.mapped)
+		if !ok {
+			t.Errorf("%s: read as no buffer", c.name)
+			continue
+		}
+		buf := make([]byte, 576)
+		if err := avFrameError(t, l, buf); !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %q does not say %q", c.name, err, c.want)
+		}
+	}
+}
+
+// Capture.swift names the layout's places in the order Go reads them, and
+// the same stand-in for an angle that is not a finite number.
+func TestAVLayoutSlotsMatchTheBridge(t *testing.T) {
+	src, err := os.ReadFile("internal/avfoundation/Capture.swift")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := regexp.MustCompile(`enum LayoutSlot: Int, CaseIterable \{\s*case ([a-z, ]+)\n`).FindSubmatch(src)
+	if cases == nil {
+		t.Fatal("Capture.swift has no LayoutSlot cases")
+	}
+	got := strings.Split(string(cases[1]), ", ")
+	want := []string{"taken", "format", "width", "height", "stride", "size", "rotation", "lock"}
+	if len(want) != avLayoutSlots || strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("Capture.swift's slots %v, Go's %d in the order %v", got, avLayoutSlots, want)
+	}
+	if !strings.Contains(string(src), "private let rotationNotFinite = Int(Int32.min)") || avRotationNotFinite != math.MinInt32 {
+		t.Fatal("Capture.swift and Go disagree on the stand-in for an angle that is not a finite number")
+	}
 }

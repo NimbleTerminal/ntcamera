@@ -18,6 +18,45 @@ const (
 	maxAVBufferBytes = 256 << 20
 )
 
+// The numbers ntcam_take_buffer reports about a buffer, by their place in
+// its layout array, and how many there are. Capture.swift's LayoutSlot
+// names the same places in the same order.
+const (
+	avSlotTaken    = iota // 1 if there was a buffer, else 0
+	avSlotFormat          // CoreVideo pixel format
+	avSlotWidth           // pixels
+	avSlotHeight          // pixels
+	avSlotStride          // bytes per row
+	avSlotSize            // bytes in the buffer
+	avSlotRotation        // degrees the connection turned it, clockwise
+	avSlotLock            // CVReturn of the read lock
+	avLayoutSlots
+)
+
+// avRotationNotFinite is the rotation the bridge reports for a connection
+// whose angle is not a finite number. Capture.swift's rotationNotFinite is
+// the same.
+const avRotationNotFinite = -1 << 31
+
+// avLayoutOf reads what ntcam_take_buffer reported: its numbers, whether it
+// handed a buffer back, and whether that buffer came with a base address.
+// ok is false when there was no buffer. A buffer kept back is one whose
+// lock failed, with its CVReturn, or -1 when the bridge gave none.
+func avLayoutOf(raw [avLayoutSlots]int, handed, mapped bool) (l avLayout, ok bool) {
+	if raw[avSlotTaken] == 0 && !handed {
+		return avLayout{}, false
+	}
+	l = avLayout{
+		format: uint32(raw[avSlotFormat]), width: raw[avSlotWidth], height: raw[avSlotHeight],
+		stride: raw[avSlotStride], size: raw[avSlotSize], rotation: raw[avSlotRotation], lock: raw[avSlotLock],
+	}
+	if !handed && l.lock == 0 {
+		l.lock = -1
+	}
+	l.unmapped = handed && !mapped
+	return l, true
+}
+
 // avLayout is what the AVFoundation bridge says about a buffer it hands
 // over. Every field is a number AVFoundation reports; none is a pixel.
 type avLayout struct {
@@ -90,6 +129,8 @@ func (l avLayout) check(askedW, askedH int) (n, quarter int, err error) {
 		return 0, 0, fmt.Errorf("ntcamera: AVFoundation delivered an unusable row stride %s", numbers(fmt.Sprintf(", %d bytes a row, %d bytes in all", l.stride, l.size)))
 	case l.unmapped:
 		return 0, 0, fmt.Errorf("ntcamera: AVFoundation gave no address for the camera buffer %s", numbers(""))
+	case l.rotation == avRotationNotFinite:
+		return 0, 0, fmt.Errorf("ntcamera: AVFoundation turned the camera buffer by an angle that is not a finite number %s", numbers(""))
 	case l.rotation%90 != 0:
 		return 0, 0, fmt.Errorf("ntcamera: AVFoundation turned the camera buffer by %d degrees %s", l.rotation, numbers(""))
 	}

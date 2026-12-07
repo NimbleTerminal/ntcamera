@@ -4,6 +4,16 @@ import Foundation
 import UIKit
 #endif
 
+// The numbers ntcam_take_buffer reports about a buffer, by their place in
+// its layout array. avframe.go names the same places in the same order.
+private enum LayoutSlot: Int, CaseIterable {
+    case taken, format, width, height, stride, size, rotation, lock
+}
+
+// The rotation reported for a connection whose angle is not a finite
+// number. avframe.go's avRotationNotFinite is the same.
+private let rotationNotFinite = Int(Int32.min)
+
 // Go serializes session operations. Only the sample delegate runs concurrently.
 private final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     let selector: String
@@ -210,14 +220,15 @@ private final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
     func captureOutput(_ output: AVCaptureOutput, didOutput sample: CMSampleBuffer,
                        from connection: AVCaptureConnection) {
         guard CMSampleBufferDataIsReady(sample), let image = CMSampleBufferGetImageBuffer(sample) else { return }
-        // start pins the rotation to zero; Go turns back whatever the
-        // connection did all the same. An angle that is no number is -1,
-        // which Go reports.
+        // On iOS 17 and later start pins the rotation to zero, and Go
+        // turns back whatever the connection did all the same. Before iOS
+        // 17 the rotation is neither set nor read, and counts as zero. An
+        // angle that is not a finite number is reported as such.
         var rotation = 0
 #if os(iOS)
         if #available(iOS 17.0, *) {
             let angle = connection.videoRotationAngle
-            rotation = angle.isFinite && abs(angle) <= 3600 ? Int(angle.rounded()) : -1
+            rotation = angle.isFinite ? Int(min(max(angle, -1e9), 1e9).rounded()) : rotationNotFinite
         }
 #endif
         lock.lock()
@@ -260,10 +271,10 @@ public func destroy(_ ptr: UnsafeMutableRawPointer) {
 }
 
 // Hands over the latest buffer, as it came, for Go to check and read: its
-// size need not be the one asked for. layout receives eight numbers: 1 if
-// there was a buffer (else 0 and nothing more), its pixel format, width,
-// height, bytes per row and data size, the degrees the connection turned
-// it, and the CVReturn of its read lock. The buffer comes back retained and
+// size need not be the one asked for. layout receives one number for each
+// LayoutSlot: 1 if there was a buffer (else 0 and nothing more), its pixel
+// format, width, height, bytes per row and data size, the degrees the
+// connection turned it, and the CVReturn of its read lock. The buffer comes back retained and
 // locked, with base set to its base address, only when the lock succeeded.
 // The retained buffer and read lock live only through one Go sampling
 // operation, until ntcam_return. It replaces ntcam_take, which took the
@@ -274,18 +285,19 @@ public func take(_ ptr: UnsafeMutableRawPointer, _ base: UnsafeMutablePointer<Un
                  _ layout: UnsafeMutablePointer<Int>) -> UnsafeMutableRawPointer? {
     autoreleasepool {
         base.pointee = nil
-        for i in 0..<8 { layout[i] = 0 }
+        func set(_ slot: LayoutSlot, _ value: Int) { layout[slot.rawValue] = value }
+        for slot in LayoutSlot.allCases { set(slot, 0) }
         guard let taken = camera(ptr).take() else { return nil }
         let (image, rotation) = taken
-        layout[0] = 1
-        layout[1] = Int(CVPixelBufferGetPixelFormatType(image))
-        layout[2] = CVPixelBufferGetWidth(image)
-        layout[3] = CVPixelBufferGetHeight(image)
-        layout[4] = CVPixelBufferGetBytesPerRow(image)
-        layout[5] = CVPixelBufferGetDataSize(image)
-        layout[6] = rotation
+        set(.taken, 1)
+        set(.format, Int(CVPixelBufferGetPixelFormatType(image)))
+        set(.width, CVPixelBufferGetWidth(image))
+        set(.height, CVPixelBufferGetHeight(image))
+        set(.stride, CVPixelBufferGetBytesPerRow(image))
+        set(.size, CVPixelBufferGetDataSize(image))
+        set(.rotation, rotation)
         let locked = CVPixelBufferLockBaseAddress(image, .readOnly)
-        layout[7] = Int(locked)
+        set(.lock, Int(locked))
         guard locked == kCVReturnSuccess else { return nil }
         base.pointee = UnsafeRawPointer(CVPixelBufferGetBaseAddress(image))
         return Unmanaged.passRetained(image).toOpaque()
