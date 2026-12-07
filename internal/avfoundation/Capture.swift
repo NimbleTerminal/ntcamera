@@ -470,10 +470,10 @@ private final class InterfaceOrientation {
 
 #if os(iOS)
 // What one camera's upright frames need from the main queue: the app's
-// interface orientation (as InterfaceOrientation reads it), and from
-// AVFoundation's rotation coordinator for the camera its horizon-level
-// capture angle, on iOS 17 and later, and its angle relative to that
-// interface orientation, on iOS 27 and later. The coordinator is made, and
+// interface orientation, and from AVFoundation's rotation coordinator for
+// the camera its angle relative to that interface orientation, on iOS 27
+// and later, which Go turns the frame by, and its horizon-level capture
+// angle, on iOS 17 and later, which follows gravity and is only reported. The coordinator is made, and
 // its angles read, on the main queue, where it delivers its updates. As
 // with InterfaceOrientation, a reader on another thread gets the last
 // values read and queues a fresh read, so capture never waits for the main

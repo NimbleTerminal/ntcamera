@@ -116,9 +116,9 @@ type avLayout struct {
 	unmapped      bool // locked, but with no base address
 
 	// For an upright frame: the interface orientation, and the rotation
-	// coordinator's horizon-level capture angle and angle relative to the
-	// interface orientation for the camera. None is about the buffer's
-	// memory.
+	// coordinator's angle relative to the interface orientation for the
+	// camera, which sets the turn, and its horizon-level capture angle,
+	// which is read only to be reported. None is about the buffer's memory.
 	orientation       interfaceOrientation
 	horizon, relative avAngle
 }
@@ -136,15 +136,7 @@ type avFrames struct {
 	// sampler keeps the converted frame's memory for the next frame:
 	// Serve has sent a frame before it asks for another.
 	sampler avfoundation.Sampler
-	// offset is the camera's quarter turns from the turn table, learned
-	// from the rotation coordinator's horizon-level angle at the first
-	// upright frame after a start, once latched.
-	offset  int
-	latched bool
 }
-
-// restart forgets what the last start learned about the camera.
-func (f *avFrames) restart() { f.offset, f.latched = 0, false }
 
 // turnSource says where an upright frame's turn came from.
 type turnSource int
@@ -152,27 +144,19 @@ type turnSource int
 const (
 	turnNone           turnSource = iota // not turned for the interface
 	turnInterfaceAngle                   // the coordinator's angle for the interface orientation
-	turnHorizonAngle                     // the table, offset by the coordinator's angle at the start
-	turnTable                            // the turn table alone
+	turnTable                            // the turn table
 )
 
 // quarterTurns returns the clockwise quarter turns that make the sensor's
 // own buffer upright for the frame's interface orientation, where they came
-// from, and whether to deliver the frame at all. In order:
-//
-//   - The rotation coordinator's angle relative to the interface
-//     orientation (iOS 27 and later), which knows how the camera is
-//     mounted and does not follow gravity.
-//   - The turn table offset by the camera's mounting, learned from the
-//     coordinator's horizon-level angle (iOS 17 and later) at the first
-//     upright frame after a start. That angle follows gravity, so this
-//     assumes the device is held as the interface shows when the camera
-//     starts; afterwards the turn follows the interface, not gravity.
-//   - The turn table alone, where there is no coordinator.
-//
-// A frame that is not upright, or from a camera that does not turn with
-// the screen, is not turned; an upright frame from a built-in camera waits
-// for the interface orientation (frameTurns).
+// from, and whether to deliver the frame at all: the rotation
+// coordinator's angle for the interface orientation where there is a usable
+// one (iOS 27 and later), which knows how the camera is mounted and does
+// not follow gravity; otherwise the turn table, as on every version before.
+// The coordinator's horizon-level angle follows gravity, not the interface,
+// and never sets the turn. A frame that is not upright, or from a camera
+// that does not turn with the screen, is not turned; an upright frame from
+// a built-in camera waits for the interface orientation (frameTurns).
 func (f *avFrames) quarterTurns(l avLayout) (int, turnSource, bool) {
 	table, deliver := frameTurns(f.upright, f.position, l.orientation)
 	if !deliver || !f.upright || (f.position != PositionFront && f.position != PositionBack) {
@@ -180,14 +164,6 @@ func (f *avFrames) quarterTurns(l avLayout) (int, turnSource, bool) {
 	}
 	if q, ok := l.relative.quarter(); ok {
 		return q, turnInterfaceAngle, true
-	}
-	if !f.latched {
-		if q, ok := l.horizon.quarter(); ok {
-			f.offset, f.latched = (q-table+4)%4, true
-		}
-	}
-	if f.latched {
-		return (table + f.offset) % 4, turnHorizonAngle, true
 	}
 	return table, turnTable, true
 }

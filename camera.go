@@ -143,12 +143,12 @@ type SessionOptions struct {
 	Output image.Point
 	// Upright turns each frame on iOS and iPadOS so that it is upright for
 	// the app's interface orientation at the moment the frame was taken,
-	// not for gravity. The turn comes from AVFoundation's rotation
-	// coordinator for the camera: on iOS 27 and later its angle for the
-	// interface orientation; on iOS 17 to 26 the turn table offset by the
-	// camera's mounting, learned from the coordinator when the camera
-	// starts, assuming the device is then held as the interface shows; on
-	// iOS 16 the table alone. A front or back camera's frame is usually
+	// not for gravity. On iOS 27 and later the turn is AVFoundation's
+	// rotation coordinator's angle for the camera and the interface
+	// orientation, which knows how the camera is mounted. Before iOS 27 it
+	// comes from a table that assumes cameras mounted as phones long had
+	// them, which is wrong for some newer ones, such as the iPhone 17 Pro
+	// Max's front camera. A front or back camera's frame is usually
 	// portrait in a portrait interface and landscape in a landscape one,
 	// and its size can change when the interface turns. An external
 	// camera's frames are left as the camera gives them. Other platforms

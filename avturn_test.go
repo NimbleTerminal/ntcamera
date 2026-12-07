@@ -85,57 +85,6 @@ func TestAVTurnsFromTheInterfaceAngle(t *testing.T) {
 	})
 }
 
-// On iOS 17 to 26 the coordinator gives only the horizon-level angle,
-// which follows gravity. At the first upright frame after a start, the
-// difference between it and the table is taken as the camera's mounting,
-// and kept: later frames turn by the table for their interface plus that
-// difference, so a portrait interface on a device held sideways keeps its
-// turn.
-func TestAVTurnsFromTheHorizonAngleAtTheStart(t *testing.T) {
-	// A front camera whose buffer is upright in portrait: the coordinator
-	// says 0 where the table says one quarter turn.
-	f := &avFrames{upright: true, position: PositionFront}
-	checkTurns(t, "front camera upright in portrait, iOS 26", f, []turnStep{
-		{interfacePortrait, angle(0), avAngle{}, 0, turnHorizonAngle},
-		// Held sideways with the interface locked: the angle moves, the
-		// turn does not.
-		{interfacePortrait, angle(270), avAngle{}, 0, turnHorizonAngle},
-		// The interface turns: the table's turn for it, less one.
-		{interfaceLandscapeRight, angle(90), avAngle{}, (uprightTurns(PositionFront, interfaceLandscapeRight) + 3) % 4, turnHorizonAngle},
-		{interfaceLandscapeLeft, avAngle{}, avAngle{}, (uprightTurns(PositionFront, interfaceLandscapeLeft) + 3) % 4, turnHorizonAngle},
-	})
-	// A camera mounted as the table expects keeps the table's turns,
-	// including in a locked portrait interface held sideways.
-	classic := &avFrames{upright: true, position: PositionBack}
-	checkTurns(t, "back camera as the table expects, iOS 26", classic, []turnStep{
-		{interfacePortrait, angle(90), avAngle{}, 1, turnHorizonAngle},
-		{interfacePortrait, angle(0), avAngle{}, 1, turnHorizonAngle},
-		{interfaceLandscapeLeft, angle(180), avAngle{}, 2, turnHorizonAngle},
-	})
-	// Until an angle is read, the table; the first one read is the one kept.
-	late := &avFrames{upright: true, position: PositionFront}
-	checkTurns(t, "angle read late", late, []turnStep{
-		{interfacePortrait, avAngle{}, avAngle{}, 1, turnTable},
-		{interfacePortrait, angle(avRotationNotFinite), avAngle{}, 1, turnTable},
-		{interfacePortrait, angle(45), avAngle{}, 1, turnTable},
-		{interfacePortrait, angle(0), avAngle{}, 0, turnHorizonAngle},
-		{interfacePortrait, angle(90), avAngle{}, 0, turnHorizonAngle},
-	})
-	// A new start learns afresh.
-	late.restart()
-	checkTurns(t, "after a restart", late, []turnStep{
-		{interfacePortrait, angle(90), avAngle{}, 1, turnHorizonAngle},
-	})
-	// An interface angle, where there is one, is used before the kept
-	// difference, and an unusable one falls back to it.
-	both := &avFrames{upright: true, position: PositionFront}
-	checkTurns(t, "both angles", both, []turnStep{
-		{interfacePortrait, angle(0), angle(avRotationNotFinite), 0, turnHorizonAngle},
-		{interfacePortrait, angle(0), angle(90), 1, turnInterfaceAngle},
-		{interfacePortrait, angle(0), angle(44), 0, turnHorizonAngle},
-	})
-}
-
 // Where there is no coordinator, before iOS 17 or outside an app, the
 // table alone gives the turn, as before.
 func TestAVTurnsFromTheTableWithoutACoordinator(t *testing.T) {
@@ -165,16 +114,17 @@ func TestAVTurnsNotForTheInterface(t *testing.T) {
 		{avFrames{upright: true, position: PositionBack}, avLayout{orientation: interfacePending}, false},
 	} {
 		turns, source, deliver := c.f.quarterTurns(c.l)
-		if turns != 0 || source != turnNone || deliver != c.deliver || c.f.latched {
-			t.Errorf("%+v, %+v: %d turns from %d, deliver %v, latched %v; want none, deliver %v", c.f, c.l, turns, source, deliver, c.f.latched, c.deliver)
+		if turns != 0 || source != turnNone || deliver != c.deliver {
+			t.Errorf("%+v, %+v: %d turns from %d, deliver %v; want none, deliver %v", c.f, c.l, turns, source, deliver, c.deliver)
 		}
 	}
 }
 
 // The case seen on a phone: a front camera whose buffer comes already
-// upright in portrait. With the coordinator's angles the frame is the
-// buffer as it came; the table alone, before iOS 17, still turns it a
-// quarter turn, which shows the picture on its side.
+// upright in portrait. With the coordinator's angle for the interface, on
+// iOS 27 and later, the frame is the buffer as it came; the table, before
+// iOS 27, still turns it a quarter turn, which shows the picture on its
+// side.
 func TestAVFrameFromABufferAlreadyUpright(t *testing.T) {
 	buf, l := bgraBuffer(9, 16, 4, 5)
 	l.orientation = interfacePortrait
@@ -186,7 +136,8 @@ func TestAVFrameFromABufferAlreadyUpright(t *testing.T) {
 		from              func(x, y int) (int, int)
 	}{
 		{"iOS 27", angle(0), angle(0), 0, 9, 16, same},
-		{"iOS 26", angle(0), avAngle{}, 0, 9, 16, same},
+		// Before iOS 27 the table turns it, whatever the horizon angle.
+		{"iOS 26", angle(0), avAngle{}, 0, 16, 9, func(x, y int) (int, int) { return y, 16 - 1 - x }},
 		// A connection that turned the buffer a quarter turn itself is
 		// turned back by three.
 		{"iOS 27, connection turned", angle(0), angle(0), 90, 16, 9, func(x, y int) (int, int) { return 9 - 1 - y, x }},
@@ -202,4 +153,36 @@ func TestAVFrameFromABufferAlreadyUpright(t *testing.T) {
 		}
 		checkPicture(t, pix, w, h, 5, c.from)
 	}
+}
+
+// On iOS 17 to 26 the coordinator gives only its horizon-level angle,
+// which follows gravity, not the interface: the turn is the table's,
+// whatever that angle says, on the first frame or any later one. A back
+// camera in a portrait-only app started with the device held sideways
+// (horizon 0) keeps the table's portrait turn for every frame.
+func TestAVTurnsBeforeIOS27AreTheTable(t *testing.T) {
+	for _, position := range []Position{PositionFront, PositionBack} {
+		f := &avFrames{upright: true, position: position}
+		var steps []turnStep
+		for _, o := range []interfaceOrientation{interfacePortrait, interfaceLandscapeRight, interfaceLandscapeLeft, interfacePortraitUpsideDown, interfaceUnknown} {
+			for _, h := range []avAngle{angle(0), angle(90), angle(180), angle(270), angle(45), angle(avRotationNotFinite), {}} {
+				steps = append(steps, turnStep{o, h, avAngle{}, uprightTurns(position, o), turnTable})
+			}
+		}
+		checkTurns(t, fmt.Sprintf("%v camera, iOS 17 to 26", position), f, steps)
+	}
+	// On iOS 27 an interface angle that is not usable falls back to the
+	// table the same way.
+	unusable := &avFrames{upright: true, position: PositionFront}
+	checkTurns(t, "unusable interface angle", unusable, []turnStep{
+		{interfacePortrait, angle(0), angle(45), 1, turnTable},
+		{interfacePortrait, angle(0), angle(avRotationNotFinite), 1, turnTable},
+		{interfaceLandscapeLeft, angle(0), angle(1_000_000_000), 0, turnTable},
+	})
+	portraitOnly := &avFrames{upright: true, position: PositionBack}
+	checkTurns(t, "portrait-only app started held sideways", portraitOnly, []turnStep{
+		{interfacePortrait, angle(0), avAngle{}, 1, turnTable},
+		{interfacePortrait, angle(90), avAngle{}, 1, turnTable},
+		{interfacePortrait, angle(0), avAngle{}, 1, turnTable},
+	})
 }

@@ -58,7 +58,6 @@ func (c *avCamera) Start(format string, width, height int) error {
 		c.permissionDeadline = time.Time{}
 		c.frames.width, c.frames.height = width, height
 		c.frames.position = Position(C.ntcam_position(c.ptr))
-		c.frames.restart()
 		return nil
 	case 1:
 		if c.permissionDeadline.IsZero() {
@@ -77,7 +76,6 @@ func (c *avCamera) Release() error {
 	c.permissionDeadline = time.Time{}
 	C.ntcam_stop(c.ptr)
 	c.frames.sampler = avfoundation.Sampler{}
-	c.frames.restart()
 	return nil
 }
 
