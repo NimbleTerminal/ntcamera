@@ -58,28 +58,56 @@ int cameraCheckInterfaceOrientation(void) {
     return orientation;
 }
 
+// The rotation coordinator kept for a camera, made on first use so it
+// tracks the device; nil for an unknown camera. Main queue only.
+static AVCaptureDeviceRotationCoordinator *coordinatorFor(NSString *identifier) API_AVAILABLE(ios(17.0)) {
+    static NSMutableDictionary<NSString *, AVCaptureDeviceRotationCoordinator *> *coordinators;
+    if (!coordinators) {
+        coordinators = [NSMutableDictionary dictionary];
+    }
+    AVCaptureDeviceRotationCoordinator *coordinator = coordinators[identifier];
+    if (!coordinator) {
+        AVCaptureDevice *device = [AVCaptureDevice deviceWithUniqueID:identifier];
+        if (!device) {
+            return nil;
+        }
+        coordinator = [[AVCaptureDeviceRotationCoordinator alloc] initWithDevice:device previewLayer:nil];
+        coordinators[identifier] = coordinator;
+    }
+    return coordinator;
+}
+
 // AVFoundation's clockwise angle in degrees for horizon-level capture from a
 // camera, which follows how the device is held. -1 before iOS 17 or for an
-// unknown camera. A coordinator is kept per camera so it tracks the device.
+// unknown camera.
 int cameraCheckHorizonAngle(const char *uniqueID) {
     NSString *identifier = [NSString stringWithUTF8String:uniqueID];
     __block int angle = -1;
     onMain(^{
         if (@available(iOS 17.0, *)) {
-            static NSMutableDictionary<NSString *, AVCaptureDeviceRotationCoordinator *> *coordinators;
-            if (!coordinators) {
-                coordinators = [NSMutableDictionary dictionary];
+            AVCaptureDeviceRotationCoordinator *coordinator = coordinatorFor(identifier);
+            if (coordinator) {
+                angle = (int)lround(coordinator.videoRotationAngleForHorizonLevelCapture);
             }
-            AVCaptureDeviceRotationCoordinator *coordinator = coordinators[identifier];
-            if (!coordinator) {
-                AVCaptureDevice *device = [AVCaptureDevice deviceWithUniqueID:identifier];
-                if (!device) {
-                    return;
-                }
-                coordinator = [[AVCaptureDeviceRotationCoordinator alloc] initWithDevice:device previewLayer:nil];
-                coordinators[identifier] = coordinator;
+        }
+    });
+    return angle;
+}
+
+// AVFoundation's clockwise angle in degrees that makes a camera's frames
+// upright for an interface orientation (a UIInterfaceOrientation raw value;
+// another counts as portrait), whatever way the device is held. -1 before
+// iOS 27 or for an unknown camera.
+int cameraCheckInterfaceAngle(const char *uniqueID, int orientation) {
+    NSString *identifier = [NSString stringWithUTF8String:uniqueID];
+    __block int angle = -1;
+    onMain(^{
+        if (@available(iOS 27.0, *)) {
+            AVCaptureDeviceRotationCoordinator *coordinator = coordinatorFor(identifier);
+            if (coordinator) {
+                AVCaptureVideoOrientation toward = orientation >= 1 && orientation <= 4 ? (AVCaptureVideoOrientation)orientation : AVCaptureVideoOrientationPortrait;
+                angle = (int)lround([coordinator videoRotationAngleRelativeToDeviceOrientation:toward]);
             }
-            angle = (int)lround(coordinator.videoRotationAngleForHorizonLevelCapture);
         }
     });
     return angle;

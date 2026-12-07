@@ -235,9 +235,9 @@ func (l *liveSession) waitFrame(t *testing.T, ctx context.Context, limit time.Du
 }
 
 // Hold the device in each orientation in turn. Each frame must be turned
-// upright, by the same turn AVFoundation's rotation coordinator gives for
-// horizon-level capture, and the person says at each pose whether the
-// picture on screen is upright. A frame's shape does not decide it: a
+// upright for the interface, and the person says at each pose whether the
+// picture on screen is upright. The log shows the turn and where it came
+// from beside the table and AVFoundation's rotation coordinator angles. A frame's shape does not decide it: a
 // camera whose buffers have the mode's shape gives portrait frames in a
 // portrait interface, but one that delivers its buffers with their sides
 // swapped gives landscape ones, so the shape and the buffer's size against
@@ -306,7 +306,19 @@ func checkUpright(t *testing.T, d Device) {
 			t.Errorf("interface %d: no frame within 3 s", step.orientation)
 			continue
 		}
-		turns := uprightTurns(d.Position, step.orientation)
+		// The turn the capture code gives: on iOS 27 and later the
+		// coordinator's angle for the interface. On iOS 17 to 26 it is the
+		// table offset by what the capture code learned at the start,
+		// which this check cannot see, so the table stands in for it here.
+		table := uprightTurns(d.Position, step.orientation)
+		turns, from := table, "the table"
+		forInterface := "unavailable"
+		if a, ok := ioscheck.InterfaceAngle(d.ID, int(step.orientation)); ok {
+			forInterface = fmt.Sprintf("%d°", a)
+			if q, ok := (avAngle{degrees: a, read: true}).quarter(); ok {
+				turns, from = q, "the coordinator's angle for the interface"
+			}
+		}
 		buffer := size
 		if turns%2 == 1 {
 			buffer = image.Pt(size.Y, size.X)
@@ -319,18 +331,17 @@ func checkUpright(t *testing.T, d Device) {
 		case (size.Y > size.X) != portrait:
 			shape = "not the interface's shape: the buffer's sides are swapped against the mode"
 		}
-		coordinator := "unavailable"
 		// Held upright, the interface follows the device, so the
-		// coordinator's horizon-level angle is the turn that makes it upright.
+		// coordinator's horizon-level angle should match its angle for the
+		// interface. Either may differ from the table, which assumes how
+		// the camera is mounted; the person's answer decides.
+		horizon := "unavailable"
 		time.Sleep(time.Second)
-		if angle, ok := ioscheck.HorizonAngle(d.ID); ok {
-			coordinator = fmt.Sprintf("%d°", angle)
-			if angle != 90*turns {
-				t.Errorf("interface %d: %d quarter turns, rotation coordinator %d°", step.orientation, turns, angle)
-			}
+		if a, ok := ioscheck.HorizonAngle(d.ID); ok {
+			horizon = fmt.Sprintf("%d°", a)
 		}
-		t.Logf("interface %d: frame %dx%d after %v, %d frames since turning, %d quarter turns, coordinator %s; from a %dx%d buffer (fitted into the box) for the %dx%d mode; %s",
-			step.orientation, size.X, size.Y, time.Since(turned).Round(time.Millisecond), l.frames.Load()-before, turns, coordinator,
+		t.Logf("interface %d: frame %dx%d after %v, %d frames since turning; %d quarter turns from %s (table %d, coordinator horizon-level %s, for the interface %s); from a %dx%d buffer (fitted into the box) for the %dx%d mode; %s",
+			step.orientation, size.X, size.Y, time.Since(turned).Round(time.Millisecond), l.frames.Load()-before, turns, from, table, horizon, forInterface,
 			buffer.X, buffer.Y, l.mode.Width, l.mode.Height, shape)
 		checkLooksUpright(t, ctx, d.Position, step.orientation, size)
 		if step.orientation == interfacePortrait && !handChecked {

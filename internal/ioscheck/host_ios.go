@@ -13,6 +13,7 @@ void showCameraFrame(const void *, int, int);
 void clearCameraFrame(void);
 int cameraCheckInterfaceOrientation(void);
 int cameraCheckHorizonAngle(const char *);
+int cameraCheckInterfaceAngle(const char *, int);
 int cameraCheckRunningSessions(void);
 int cameraCheckLastSessionRunning(void);
 void cameraCheckConnection(int *, int *, int *);
@@ -136,6 +137,17 @@ func HorizonAngle(uniqueID string) (int, bool) {
 	s := C.CString(uniqueID)
 	defer C.free(unsafe.Pointer(s))
 	angle := int(C.cameraCheckHorizonAngle(s))
+	return angle, angle >= 0
+}
+
+// InterfaceAngle is AVFoundation's clockwise rotation in degrees that makes
+// the camera's frames upright for the interface orientation (a
+// UIInterfaceOrientation raw value), whatever way the device is held. It
+// reports false before iOS 27.
+func InterfaceAngle(uniqueID string, orientation int) (int, bool) {
+	s := C.CString(uniqueID)
+	defer C.free(unsafe.Pointer(s))
+	angle := int(C.cameraCheckInterfaceAngle(s, C.int(orientation)))
 	return angle, angle >= 0
 }
 
