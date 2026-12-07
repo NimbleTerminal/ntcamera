@@ -132,6 +132,7 @@ func (d *decoder) Pause() error {
 		return err
 	}
 	d.state = ntmediabox.Paused
+	d.signals.forget()
 	d.publish()
 	return nil
 }
@@ -160,8 +161,28 @@ func (d *decoder) Frame(w, h int) ([]byte, int, int, error) {
 	}
 	if pix != nil {
 		d.gate.pass(now)
+		d.inform()
 	}
 	return pix, width, height, nil
+}
+
+// inform passes the numbers behind the frame just taken to the session,
+// for a backend in the host's process that keeps them. A copy is made, and
+// stored, only when they change.
+func (d *decoder) inform() {
+	r, ok := d.camera.(captureReporter)
+	if !ok || d.signals == nil {
+		return
+	}
+	info, ok := r.captureInfo()
+	if !ok {
+		return
+	}
+	if last := d.signals.capture.Load(); last == nil || *last != info {
+		changed := new(CaptureInfo)
+		*changed = info
+		d.signals.capture.Store(changed)
+	}
 }
 
 func (d *decoder) Status() (ntmediabox.Status, error) {
@@ -175,6 +196,7 @@ func (d *decoder) Status() (ntmediabox.Status, error) {
 
 func (d *decoder) Unload() error {
 	d.mode, d.state = Mode{}, ntmediabox.Idle
+	d.signals.forget()
 	defer d.publish()
 	if err := d.camera.Release(); err != nil {
 		d.state = ntmediabox.Failed

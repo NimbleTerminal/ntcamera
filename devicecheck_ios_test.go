@@ -349,6 +349,9 @@ func checkUpright(t *testing.T, d Device) {
 		t.Logf("interface %d: frame %dx%d after %v, %d frames since turning; %d quarter turns applied, from %s (table %d, coordinator horizon-level %s, for the interface %s); from a %dx%d buffer (fitted into the box) for the %dx%d mode; %s",
 			step.orientation, size.X, size.Y, time.Since(turned).Round(time.Millisecond), l.frames.Load()-before, turns, from, table, horizon, forInterface,
 			buffer.X, buffer.Y, l.mode.Width, l.mode.Height, shape)
+		if info, ok := l.CaptureInfo(); ok {
+			t.Logf("interface %d: capture %+v", step.orientation, info)
+		}
 		checkLooksUpright(t, ctx, d.Position, step.orientation, size)
 		if step.orientation == interfacePortrait && !handChecked {
 			handChecked = true

@@ -265,7 +265,11 @@ func (s *Session) Reconfigure(format string, width, height int) error {
 	if err != nil {
 		return err
 	}
-	return s.client.OpenMedia(req)
+	if err := s.client.OpenMedia(req); err != nil {
+		return err
+	}
+	s.signals.forget()
+	return nil
 }
 
 // The failure reasons a host can test for with errors.Is. Each one's text is
@@ -371,6 +375,9 @@ func (s *Session) command(stopped bool, send func() error) error {
 		// the host to let the first frame through.
 		if s.stopped && !stopped && s.signals != nil {
 			s.signals.restarts.Add(1)
+		}
+		if stopped {
+			s.signals.forget()
 		}
 		s.stopped = stopped
 	}

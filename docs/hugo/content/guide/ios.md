@@ -112,6 +112,8 @@ How much to turn depends on how the camera is mounted, which only AVFoundation k
 
 An interface angle counts only if it is within ten degrees of a quarter turn; one that is not, or not a finite number, falls back to the table.
 
+To see what a camera delivers and how its frames were turned, call `session.CaptureInfo()`, for example once a second while frames come, and log what it returns. It is for diagnosis, and what it holds may change between versions. It holds numbers only: the buffer's size and pixel format as delivered, the connection's turn, the coordinator's angle for the interface and horizon-level angle as read (-1 where none was read, -2 where one was not a finite number, reported whether or not they set the turn), the interface orientation, and the quarter turns given with where they came from (`TurnInterfaceAngle`, `TurnTable` or `TurnNone`). It reports nothing before the first frame, after `Pause`, `Stop` or `Reconfigure` until a frame of the new run, and on other platforms than iOS and iPadOS.
+
 | Interface orientation | Back camera | Front camera |
 | --- | --- | --- |
 | Portrait | 1 quarter turn clockwise | 1 quarter turn clockwise |

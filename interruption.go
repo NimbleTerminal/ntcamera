@@ -81,6 +81,9 @@ type backendSignals struct {
 	// restarts counts the Play calls that turned a paused session on
 	// again, so a rate gate on the host can start afresh.
 	restarts atomic.Uint64
+	// capture is the numbers behind the latest frame, from a backend that
+	// keeps them (Session.CaptureInfo).
+	capture atomic.Pointer[CaptureInfo]
 }
 
 // Interruption reports whether the system has interrupted this playing

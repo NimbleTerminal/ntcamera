@@ -136,6 +136,11 @@ type avFrames struct {
 	// sampler keeps the converted frame's memory for the next frame:
 	// Serve has sent a frame before it asks for another.
 	sampler avfoundation.Sampler
+	// info is the numbers behind the last frame delivered, once informed;
+	// infoFormat is the pixel format its PixelFormat was written for.
+	info       CaptureInfo
+	infoFormat uint32
+	informed   bool
 }
 
 // turnSource says where an upright frame's turn came from.
@@ -179,14 +184,18 @@ func (f *avFrames) frame(l avLayout, read func(n int) []byte, boxW, boxH int) ([
 	if err != nil {
 		return nil, 0, 0, err
 	}
-	turns, _, deliver := f.quarterTurns(l)
+	turns, source, deliver := f.quarterTurns(l)
 	if !deliver {
 		return nil, 0, 0, nil
 	}
 	// The turns start from the sensor's own buffer. One the connection has
 	// turned already needs that much less.
 	turns = (turns - quarter + 4) % 4
-	return f.sampler.Turned(read(n), l.width, l.height, l.stride, boxW, boxH, turns)
+	pix, w, h, err := f.sampler.Turned(read(n), l.width, l.height, l.stride, boxW, boxH, turns)
+	if err == nil {
+		f.inform(l, turns, source)
+	}
+	return pix, w, h, err
 }
 
 // check reports how many bytes from the buffer's start hold its rows, and

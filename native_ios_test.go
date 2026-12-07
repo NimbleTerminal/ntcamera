@@ -155,7 +155,8 @@ func TestIOSFrontCapture(t *testing.T) {
 	for i := range 3 {
 		select {
 		case size := <-sizes:
-			t.Logf("front camera %q in mode %dx%d: frame %d is %dx%d", front.Name, mode.Width, mode.Height, i, size.X, size.Y)
+			info, _ := s.CaptureInfo()
+			t.Logf("front camera %q in mode %dx%d: frame %d is %dx%d; capture %+v", front.Name, mode.Width, mode.Height, i, size.X, size.Y, info)
 		case err := <-failures:
 			t.Fatalf("front camera %q in mode %dx%d: %v", front.Name, mode.Width, mode.Height, err)
 		case <-ctx.Done():

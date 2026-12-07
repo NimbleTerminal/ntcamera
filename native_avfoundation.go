@@ -103,6 +103,9 @@ func (c *avCamera) Frame(boxW, boxH int) ([]byte, int, int, error) {
 	return c.frames.frame(l, func(n int) []byte { return unsafe.Slice((*byte)(data), n) }, boxW, boxH)
 }
 
+// captureInfo is the numbers behind the latest frame (Session.CaptureInfo).
+func (c *avCamera) captureInfo() (CaptureInfo, bool) { return c.frames.captureInfo() }
+
 // alive reports a capture session that has stopped by itself, as after a
 // runtime error. An interrupted session counts as alive: its frames return
 // when the interruption ends. The decoder also asks on ticks that the rate
