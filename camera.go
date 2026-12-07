@@ -17,7 +17,9 @@ import (
 
 // Mode identifies one native camera and an exact single-plane capture format.
 // Linux accepts a bare V4L2 name and YUYV or UYVY. macOS and iOS accept "default"
-// or an AVFoundation unique ID with BGRA output.
+// or an AVFoundation unique ID with BGRA output. On iOS and iPadOS a camera
+// can deliver buffers of another size than the mode's, or with their sides
+// swapped; frames are then that size, fitted into the output box.
 type Mode struct {
 	Device        string
 	Format        string

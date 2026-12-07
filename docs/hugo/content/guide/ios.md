@@ -99,11 +99,11 @@ session, err := ntcamera.StartSessionWithOptions(ntcamera.WorkerConfig{}, mode, 
 
 - **`Upright`** turns each frame so it is upright for the app's interface orientation at the moment the frame was taken. The turn is applied while the frame is sampled, so a frame and its turn always agree. A frame's size tells which way it is: portrait in a portrait interface, landscape in a landscape one. Its width and height swap when the interface turns, so size a texture from each frame.
 - **`Mirror`** flips every frame left to right after it is turned, as a mirror shows a face. Set it for a front camera.
-- **`Output`** bounds the frame as `StartSession`'s box does. A turned frame must fit the box, so pass a square to bound the longer side whichever way the frame turns. An empty `Output` with `Upright` is a square whose side is the capture size's longer side, so frames arrive whole.
+- **`Output`** bounds the frame as `StartSession`'s box does. A turned frame must fit the box, so pass a square to bound the longer side whichever way the frame turns. An empty `Output` with `Upright` is a square whose side is the capture size's longer side, so frames of the capture size arrive whole. A camera that delivers larger buffers (see [Frame size](#frame-size)) has them scaled down to fit.
 
 The interface orientation is the foreground window scene's, read on the main queue without blocking capture. Each time the camera starts, the last reading is dropped and a fresh one is asked for. Until the main queue answers, upright frames from a front or back camera are dropped rather than turned with a guess, so the first frame can come one main-queue turn later. An app that blocks its main thread while it waits for that first frame waits forever. After the interface turns, a frame can be sampled with the previous orientation for up to one frame. When the app has no window scene, and in a process that is not an app, frames are turned as for portrait.
 
-The capture code also sets the video connection to deliver the sensor's own buffer: mirroring off, and on iOS 17 and later a rotation angle of zero. The table below and `Mirror` rely on that.
+The capture code also sets the video connection to deliver the sensor's own buffer: mirroring off, and on iOS 17 and later a rotation angle of zero. The table below and `Mirror` rely on that. Should a buffer arrive turned all the same, the capture code reads the connection's angle with each buffer and turns it back first.
 
 | Interface orientation | Back camera | Front camera |
 | --- | --- | --- |
@@ -115,6 +115,27 @@ The capture code also sets the video connection to deliver the sensor's own buff
 The table follows Apple's image orientations for the back and front cameras, before mirroring. External cameras are left as they are, since they do not turn with the screen. An iPad whose front camera sits on its long edge is expected to follow the same table, but this is to be checked on a device: see [Hardware verification](#hardware-verification).
 
 On a 1080p frame, turning costs nothing measurable over the plain conversion on an M-series Mac, about 4 ms either way. Mirroring is a second pass over the delivered frame on the host.
+
+## Frame size
+
+A mode names the size the camera is asked for. On macOS the video output is told to deliver that size and scales to it. On iOS and iPadOS it is told only the pixel format: it delivers the camera's buffers as AVFoundation makes them. Apple's documentation says that is the active format's size "in most configurations", and that for a format with dynamic aspect ratios, on iOS 26 and later, it is the camera's dynamic dimensions instead. So the capture code reads each buffer at the width, height and row stride it came with, whatever the mode, and fits it into the output box as it would a buffer of the mode's size. A frame can therefore have another size or shape than the mode's, have its sides swapped, or change size from one frame to the next. Size a texture from each frame. Until this change, a buffer of any size but the mode's failed the session with `AVFoundation returned an unexpected pixel layout`.
+
+Of the camera's formats with the mode's size, the capture code takes an 8-bit 4:2:0 one before any other, such as a RAW format whose buffers might never come in BGRA. On macOS it takes the first format of that size, as before.
+
+A buffer the capture code cannot read fails the session: `Failed`, with an error that names the fault and gives its numbers, never anything from the picture. Each begins as below, and each also gives the size asked for and the size delivered.
+
+| Fault | The error begins | It also gives |
+| --- | --- | --- |
+| A pixel format other than BGRA | `ntcamera: AVFoundation delivered pixel format '420f', not 'BGRA'` | |
+| A side of zero or over 16384 pixels | `ntcamera: AVFoundation delivered an unusable buffer size` | the pixel format |
+| Rows shorter than their pixels, a buffer short of its rows, or over 256 MiB | `ntcamera: AVFoundation delivered an unusable row stride` | the pixel format, bytes a row and bytes in all |
+| The read lock failed | `ntcamera: AVFoundation could not lock the camera buffer for reading` | the pixel format and the `CVReturn` |
+| No base address | `ntcamera: AVFoundation gave no address for the camera buffer` | the pixel format |
+| A connection turned by other than quarter turns | `ntcamera: AVFoundation turned the camera buffer by` and the degrees | the pixel format |
+
+A pixel format is written as its four characters, or in hexadecimal when they are not printable. For example: `ntcamera: AVFoundation delivered pixel format '420f', not 'BGRA' (asked for 1280x720, delivered 1280x720)`.
+
+Checked by tests on a Mac with stand-in buffers: buffers as asked, with their sides swapped, four by three, square, smaller and larger, with padded rows, a size that changes from buffer to buffer, a connection that turned the buffer, each fault above, and a session that plays on through buffers of other sizes and fails, saying why, on a pixel format it cannot read. The bytes read are the delivered rows only, and nothing panics. Not yet checked on a device; see [Hardware verification](#hardware-verification).
 
 ## Frame rate and memory
 
@@ -239,7 +260,9 @@ On the iPhone, Camera Check also received live frames, entered the background, a
 
 Checked in the Simulator only, at commit `e4549fa` with Xcode 27.2 and the iOS 27.2 runtime on an iPad Pro 13-inch (M5) Simulator, ad hoc signed: an empty camera list, the permission read as not asked, denied and granted and left unchanged by listing, `RequestPermission` giving up on an unanswered prompt, capture failing at once with `ErrDeviceUnavailable`, and the synthetic camera's session path. See [In the Simulator](#in-the-simulator).
 
-Checked by unit tests only, on a Mac, and not yet on a device: the frame-rate cap and the reused conversion buffer, and `session.Interruption()`'s reasons and plumbing. Camera Check's `--multitask` checks `session.Interruption()` against AVFoundation on an iPad, and a fresh install with `--expect-permission "not asked"` settles whether discovery lists cameras before the user is asked.
+At commit `b74ef50`, an app on an iPhone 17 Pro Max running iOS 27.2.1, held in portrait with the camera permission granted, opened the front camera (`Front Camera`, of six listed) and failed on its first frame, a second after it started, with `AVFoundation returned an unexpected pixel layout`. That text covered any of a pixel format other than BGRA, a buffer of another size than the mode's, a failed read lock and a bad row stride. By reading the code and Apple's documentation, a buffer of another size is the likely one: see [Frame size](#frame-size). The capture code now delivers such buffers and gives each other fault its own error. Not yet run on a device: a plain Camera Check run now captures from the front camera in its mode nearest 1280×720 and logs the size of the frames it delivers, and every run logs, when a session starts, the camera's active format, the size and pixel format the video output says it delivers, the format's dynamic aspect ratios and the camera's dynamic dimensions on iOS 26 and later, and whether Center Stage is enabled and active.
+
+Checked by unit tests only, on a Mac, and not yet on a device: the frame-rate cap and the reused conversion buffer, `session.Interruption()`'s reasons and plumbing, and buffers of another size than the mode's. Camera Check's `--multitask` checks `session.Interruption()` against AVFoundation on an iPad, and a fresh install with `--expect-permission "not asked"` settles whether discovery lists cameras before the user is asked.
 
 ### Run Camera Check on a device
 
@@ -249,7 +272,7 @@ From the repository root on a Mac with Go and Xcode, connect and unlock a paired
 go run ./cmd/ioscheck --device "My iPhone" --profile "/path/to/CameraCheck.mobileprovision"
 ```
 
-The runner installs a test app, requests camera access, runs the iOS package checks, and prints the device’s result and test log. The log includes the cameras found and where each points, with the camera permission at the time. It fails if a device lists no camera. It also shows the video connection's mirroring and rotation. For `Pause` and `Stop` it shows how long each took, and it fails unless the capture session itself said it was not running when `Paused` or `Idle` arrived. It counts the frames in three seconds uncapped and with `MaxFrameRate: 10`, and runs the synthetic camera's session path. While the camera is on, Camera Check shows the frames it receives. It does not store them. The result stays on screen after the camera closes. Use `--identity` if you have multiple signing identities, or `--bundle-id` for a team-specific identifier allowed by the profile.
+The runner installs a test app, requests camera access, runs the iOS package checks, and prints the device’s result and test log. The log includes the cameras found and where each points, with the camera permission at the time. It fails if a device lists no camera. It also shows the video connection's mirroring and rotation and, when each session starts, its camera's active format, the size and pixel format the video output says it delivers, the format's dynamic aspect ratios and the camera's dynamic dimensions on iOS 26 and later, and whether Center Stage is enabled and active. It captures from the front camera too, in its mode nearest 1280×720, and logs the size of the frames that camera delivers beside the mode's. For `Pause` and `Stop` it shows how long each took, and it fails unless the capture session itself said it was not running when `Paused` or `Idle` arrived. It counts the frames in three seconds uncapped and with `MaxFrameRate: 10`, and runs the synthetic camera's session path. While the camera is on, Camera Check shows the frames it receives. It does not store them. The result stays on screen after the camera closes. Use `--identity` if you have multiple signing identities, or `--bundle-id` for a team-specific identifier allowed by the profile.
 
 Each option adds a check that needs a person holding the device:
 
