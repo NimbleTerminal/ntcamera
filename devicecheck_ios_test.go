@@ -235,10 +235,13 @@ func (l *liveSession) waitFrame(t *testing.T, ctx context.Context, limit time.Du
 }
 
 // Hold the device in each orientation in turn. Each frame must be turned
-// upright: portrait in a portrait interface and landscape in a landscape
-// one, by the same turn AVFoundation's rotation coordinator gives for
-// horizon-level capture. Frames keep coming through each rotation. The
-// frames are on screen, so the person can see they are upright, and
+// upright, by the same turn AVFoundation's rotation coordinator gives for
+// horizon-level capture, and the person says at each pose whether the
+// picture on screen is upright. A frame's shape does not decide it: a
+// camera whose buffers have the mode's shape gives portrait frames in a
+// portrait interface, but one that delivers its buffers with their sides
+// swapped gives landscape ones, so the shape and the buffer's size against
+// the mode are logged instead. Frames keep coming through each rotation,
 // mirrored for the front camera.
 func TestIOSUpright(t *testing.T) {
 	if os.Getenv("NTCAMERA_CHECK_ROTATE") != "1" {
@@ -259,10 +262,13 @@ func TestIOSUpright(t *testing.T) {
 }
 
 func checkUpright(t *testing.T, d Device) {
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
 	defer cancel()
 	mirror := d.Position == PositionFront
-	l := startLive(t, ctx, d.ID, SessionOptions{Output: image.Pt(720, 720), Upright: true, Mirror: mirror}, image.Pt(1280, 720))
+	// The empty Output is a square whose side is the mode's longer side,
+	// so a buffer no larger than the mode arrives whole, whichever way it
+	// is turned, and the frame gives its size.
+	l := startLive(t, ctx, d.ID, SessionOptions{Upright: true, Mirror: mirror}, image.Pt(1280, 720))
 	if _, ok := l.waitFrame(t, ctx, firstFrame, func(image.Point) bool { return true }); !ok {
 		t.Fatal("no frame")
 	}
@@ -294,13 +300,25 @@ func checkUpright(t *testing.T, d Device) {
 		}
 		turned := time.Now()
 		before := l.frames.Load()
-		portrait := step.orientation == interfacePortrait
-		size, ok := l.waitFrame(t, ctx, 3*time.Second, func(size image.Point) bool { return (size.Y > size.X) == portrait })
+		// The first frame after the turn may have been sampled before it.
+		size, ok := l.waitFrame(t, ctx, 3*time.Second, func(image.Point) bool { return l.frames.Load() >= before+2 })
 		if !ok {
-			t.Errorf("interface %d: no frame of the right shape within 3 s", step.orientation)
+			t.Errorf("interface %d: no frame within 3 s", step.orientation)
 			continue
 		}
 		turns := uprightTurns(d.Position, step.orientation)
+		buffer := size
+		if turns%2 == 1 {
+			buffer = image.Pt(size.Y, size.X)
+		}
+		portrait := step.orientation == interfacePortrait || step.orientation == interfacePortraitUpsideDown
+		shape := "the interface's shape"
+		switch {
+		case size.X == size.Y:
+			shape = "square"
+		case (size.Y > size.X) != portrait:
+			shape = "not the interface's shape: the buffer's sides are swapped against the mode"
+		}
 		coordinator := "unavailable"
 		// Held upright, the interface follows the device, so the
 		// coordinator's horizon-level angle is the turn that makes it upright.
@@ -311,8 +329,10 @@ func checkUpright(t *testing.T, d Device) {
 				t.Errorf("interface %d: %d quarter turns, rotation coordinator %d°", step.orientation, turns, angle)
 			}
 		}
-		t.Logf("interface %d: frame %dx%d after %v, %d frames since turning, %d quarter turns, coordinator %s",
-			step.orientation, size.X, size.Y, time.Since(turned).Round(time.Millisecond), l.frames.Load()-before, turns, coordinator)
+		t.Logf("interface %d: frame %dx%d after %v, %d frames since turning, %d quarter turns, coordinator %s; from a %dx%d buffer (fitted into the box) for the %dx%d mode; %s",
+			step.orientation, size.X, size.Y, time.Since(turned).Round(time.Millisecond), l.frames.Load()-before, turns, coordinator,
+			buffer.X, buffer.Y, l.mode.Width, l.mode.Height, shape)
+		checkLooksUpright(t, ctx, d.Position, step.orientation, size)
 		if step.orientation == interfacePortrait && !handChecked {
 			handChecked = true
 			checkHand(t, ctx, d.Position)
@@ -320,6 +340,29 @@ func checkUpright(t *testing.T, d Device) {
 	}
 	if state := l.State(); state != ntmediabox.Playing {
 		t.Fatalf("state %v after the rotations", state)
+	}
+}
+
+// checkLooksUpright asks the person whether the picture on screen is
+// upright. Their answer decides it, not the frame's shape.
+func checkLooksUpright(t *testing.T, ctx context.Context, position Position, orientation interfaceOrientation, size image.Point) {
+	t.Helper()
+	select {
+	case <-ioscheck.Taps():
+	default:
+	}
+	ioscheck.Display(fmt.Sprintf("%v camera: is the picture upright?\nTap the right half of the screen for yes, the left half for no.", position))
+	select {
+	case side := <-ioscheck.Taps():
+		if side != "right" {
+			t.Errorf("interface %d: the person says the %dx%d picture is not upright", orientation, size.X, size.Y)
+			return
+		}
+		t.Logf("interface %d: the person says the %dx%d picture is upright", orientation, size.X, size.Y)
+	case <-time.After(time.Minute):
+		t.Errorf("interface %d: no answer within a minute whether the picture is upright", orientation)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
 	}
 }
 

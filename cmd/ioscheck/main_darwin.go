@@ -85,7 +85,7 @@ func (c checks) env() (map[string]string, time.Duration) {
 	}
 	if c.rotation {
 		env["NTCAMERA_CHECK_ROTATE"] = "1"
-		timeout += 9 * time.Minute
+		timeout += 13 * time.Minute
 	}
 	if c.multitask {
 		env["NTCAMERA_CHECK_MULTITASK"] = "1"

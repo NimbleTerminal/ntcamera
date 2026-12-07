@@ -107,7 +107,8 @@ func TestIOSLiveCapture(t *testing.T) {
 // buffer, and log that size beside the mode's: a camera may deliver
 // another. A buffer ntcamera cannot read fails the session with an error
 // that says why, in numbers. Set NTCAMERA_TEST_CAMERA=1 as for
-// TestIOSLiveCapture.
+// TestIOSLiveCapture, which runs first and leaves the permission answered,
+// so this waits only 20 s, well inside a device run's time.
 func TestIOSFrontCapture(t *testing.T) {
 	if os.Getenv("NTCAMERA_TEST_CAMERA") != "1" {
 		t.Skip("requires a physical camera and user consent")
@@ -120,7 +121,7 @@ func TestIOSFrontCapture(t *testing.T) {
 	if !ok {
 		t.Skip("no front camera")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	ranges, err := ListModes(ctx, WorkerConfig{}, front.ID)
 	if err != nil {
