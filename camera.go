@@ -142,16 +142,18 @@ type SessionOptions struct {
 	// frames you want to keep them whole.
 	Output image.Point
 	// Upright turns each frame on iOS and iPadOS so that it is upright for
-	// the app's interface orientation at the moment the frame was taken. A
-	// front or back camera's frame is then portrait in a portrait interface
-	// and landscape in a landscape one, and its size changes when the
-	// interface turns. A camera that delivers its buffers with their sides
-	// swapped has them turned the same way, so its frames have the other
-	// shape; they are upright only if such a buffer is in the sensor's own
-	// orientation, which no device has yet confirmed. An external camera's
-	// frames are left as the camera gives them. Other platforms deliver
-	// frames as the camera gives them, which for a desktop camera is
-	// upright. Upright does not mirror.
+	// the app's interface orientation at the moment the frame was taken,
+	// not for gravity. The turn comes from AVFoundation's rotation
+	// coordinator for the camera: on iOS 27 and later its angle for the
+	// interface orientation; on iOS 17 to 26 the turn table offset by the
+	// camera's mounting, learned from the coordinator when the camera
+	// starts, assuming the device is then held as the interface shows; on
+	// iOS 16 the table alone. A front or back camera's frame is usually
+	// portrait in a portrait interface and landscape in a landscape one,
+	// and its size can change when the interface turns. An external
+	// camera's frames are left as the camera gives them. Other platforms
+	// deliver frames as the camera gives them, which for a desktop camera
+	// is upright. Upright does not mirror.
 	Upright bool
 	// Mirror flips every frame left to right, after Upright turns it, as a
 	// mirror shows a face. Set it for a camera whose Device.Position is
