@@ -161,6 +161,9 @@ private final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
     }
 
     func stop() {
+#if os(iOS)
+        orientation.stop()
+#endif
         if let session {
             for case let output as AVCaptureVideoDataOutput in session.outputs {
                 output.setSampleBufferDelegate(nil, queue: nil)
@@ -404,129 +407,88 @@ public func cameraPosition(_ ptr: UnsafeMutableRawPointer) -> Int32 {
 }
 
 #if os(iOS)
-// The app's interface orientation as a UIInterfaceOrientation raw value:
-// -1 while the main queue has not answered since the last prime, and 0 when
-// it found no window scene. UIKit is read only on the main queue. A reader
-// on another thread gets the last value read and queues a fresh read, so
-// capture never waits for the main thread and cannot deadlock with it.
-// Outside an app bundle, as for a bare test binary, there is no interface
-// to wait for and the value is 0.
-private final class InterfaceOrientation {
-    static let shared = InterfaceOrientation()
-    private let inApp = Bundle.main.bundleURL.pathExtension == "app"
-    private let lock = NSLock()
-    private var value = -1
-    private var pending = false
-
-    // Forgets the last answer, which may be stale, and asks again. Go drops
-    // upright frames until the answer comes.
-    func prime() {
-        guard inApp else { return }
-        lock.lock()
-        value = -1
-        lock.unlock()
-        schedule()
-    }
-
-    func current() -> Int {
-        guard inApp else { return 0 }
-        lock.lock()
-        let value = self.value
-        lock.unlock()
-        schedule()
-        return value
-    }
-
-    private func schedule() {
-        lock.lock()
-        let first = !pending
-        pending = true
-        lock.unlock()
-        if first {
-            DispatchQueue.main.async { self.refresh() }
-        }
-    }
-
-    private func refresh() {
-        let value = Self.read()
-        lock.lock()
-        self.value = value
-        pending = false
-        lock.unlock()
-    }
-
-    // The foreground scene's orientation. A process that is not an app,
-    // such as a bare test binary, has no shared application.
-    fileprivate static func read() -> Int {
-        guard let app = UIApplication.value(forKey: "sharedApplication") as? UIApplication else { return 0 }
-        let scenes = app.connectedScenes.compactMap { $0 as? UIWindowScene }
-        let scene = scenes.first { $0.activationState == .foregroundActive }
-            ?? scenes.first { $0.activationState == .foregroundInactive }
-            ?? scenes.first
-        return scene?.effectiveGeometry.interfaceOrientation.rawValue ?? 0
-    }
-}
-#endif
-
-#if os(iOS)
-// What one camera's upright frames need from the main queue: the app's
-// interface orientation, and from AVFoundation's rotation coordinator for
-// the camera its angle relative to that interface orientation, on iOS 27
-// and later, which Go turns the frame by, and its horizon-level capture
-// angle, on iOS 17 and later, which follows gravity and is only reported. The coordinator is made, and
-// its angles read, on the main queue, where it delivers its updates. As
-// with InterfaceOrientation, a reader on another thread gets the last
-// values read and queues a fresh read, so capture never waits for the main
-// thread. Outside an app the interface is 0 and no angle is read.
+// What upright frames need from the main queue: the app's interface
+// orientation, a UIInterfaceOrientation raw value (-1 until the main queue
+// first answers after a prime, 0 when it finds no window scene), and from
+// AVFoundation's rotation coordinator for the camera its angle relative to
+// that interface orientation, on iOS 27 and later, which Go turns the frame
+// by, and its horizon-level capture angle, on iOS 17 and later, which
+// follows gravity and is only reported. UIKit and the coordinator are
+// touched only on the main queue, where the coordinator delivers its
+// updates, and the coordinator is let go there too. A reader on another
+// thread gets the last values read and queues a fresh read, so capture
+// never waits for the main thread and cannot deadlock with it. Each prime
+// and stop starts a new generation, and a read begun in an earlier one is
+// discarded, so no value from before a restart outlives it. Outside an app
+// bundle, as for a bare test binary, there is no interface to wait for: the
+// interface is 0 and no angle is read.
 private final class CameraOrientation {
     private let inApp = Bundle.main.bundleURL.pathExtension == "app"
+    // lock guards everything but coordinator.
     private let lock = NSLock()
     private var interface = -1
     private var horizon = angleNone
     private var relative = angleNone
     private var pending = false
+    private var generation = 0
     private weak var device: AVCaptureDevice?
     // An AVCaptureDevice.RotationCoordinator, touched only on the main queue.
     private var coordinator: AnyObject?
 
-    // Forgets the last values, which may be another camera's or stale, and
-    // asks again for this camera. Go drops upright frames from a front or
-    // back camera until the answer comes.
+    deinit {
+        // The last reference may go on any thread, as from ntcam_destroy;
+        // the coordinator belongs to the main queue, so it is let go there.
+        if let made = coordinator {
+            DispatchQueue.main.async { withExtendedLifetime(made) {} }
+        }
+    }
+
+    // Forgets the last values, which may be stale, and asks again for this
+    // camera. Go drops upright frames from a front or back camera until the
+    // answer comes.
     func prime(_ camera: AVCaptureDevice) {
         guard inApp else { return }
         lock.lock()
+        generation &+= 1
         device = camera
         interface = -1
         horizon = angleNone
         relative = angleNone
+        pending = true
         lock.unlock()
-        schedule()
+        DispatchQueue.main.async { self.refresh() }
+    }
+
+    // Lets the camera go when it stops: a read already begun is discarded,
+    // and the coordinator is let go on the main queue.
+    func stop() {
+        guard inApp else { return }
+        lock.lock()
+        generation &+= 1
+        device = nil
+        lock.unlock()
+        DispatchQueue.main.async { self.coordinator = nil }
     }
 
     func current() -> (interface: Int, horizon: Int, relative: Int) {
         guard inApp else { return (0, angleNone, angleNone) }
         lock.lock()
         let values = (interface, horizon, relative)
-        lock.unlock()
-        schedule()
-        return values
-    }
-
-    private func schedule() {
-        lock.lock()
         let first = !pending
         pending = true
         lock.unlock()
         if first {
             DispatchQueue.main.async { self.refresh() }
         }
+        return values
     }
 
     private func refresh() {
-        let interface = InterfaceOrientation.read()
         lock.lock()
         let camera = device
+        let asked = generation
         lock.unlock()
+        let interface = Self.read()
         var horizon = angleNone, relative = angleNone
         if #available(iOS 17.0, *), let camera {
             let rotation: AVCaptureDevice.RotationCoordinator
@@ -546,19 +508,40 @@ private final class CameraOrientation {
             }
         }
         lock.lock()
-        self.interface = interface
-        self.horizon = horizon
-        self.relative = relative
+        if generation == asked {
+            self.interface = interface
+            self.horizon = horizon
+            self.relative = relative
+        }
         pending = false
         lock.unlock()
     }
+
+    // The foreground scene's orientation. A process that is not an app,
+    // such as a bare test binary, has no shared application.
+    private static func read() -> Int {
+        guard let app = UIApplication.value(forKey: "sharedApplication") as? UIApplication else { return 0 }
+        let scenes = app.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = scenes.first { $0.activationState == .foregroundActive }
+            ?? scenes.first { $0.activationState == .foregroundInactive }
+            ?? scenes.first
+        return scene?.effectiveGeometry.interfaceOrientation.rawValue ?? 0
+    }
 }
+
+// A reader with no camera, for ntcam_interface_orientation: the same code
+// that reads the interface orientation for each camera's upright frames.
+private let interfaceReader = CameraOrientation()
 #endif
 
+// The app's interface orientation as the capture code's reader last read
+// it on the main queue (CameraOrientation): -1 until the main queue first
+// answers, 0 without a window scene or outside an app, and always 0 on
+// macOS. The device checks read it.
 @_cdecl("ntcam_interface_orientation")
 public func interfaceOrientation() -> Int32 {
 #if os(iOS)
-    Int32(InterfaceOrientation.shared.current())
+    Int32(interfaceReader.current().interface)
 #else
     0
 #endif

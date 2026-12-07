@@ -100,8 +100,10 @@ func TestIOSAppSwitch(t *testing.T) {
 	})
 }
 
-// In an app, the capture code learns the interface orientation from the
-// main queue without being asked twice.
+// In an app, the capture code's orientation reader, the one each camera's
+// upright frames read, learns the interface orientation from the main
+// queue without being asked twice. This reads it through a reader with no
+// camera, so it needs none.
 func TestIOSInterfaceOrientationKnown(t *testing.T) {
 	want := ioscheck.InterfaceOrientation()
 	if want == 0 {

@@ -143,11 +143,11 @@ func (avAuthorizer) request()           { C.ntcam_request_access() }
 // avAuthorizationRaw is AVAuthorizationStatus's raw value for video.
 func avAuthorizationRaw() int { return int(C.ntcam_authorization()) }
 
-// currentInterfaceOrientation is the app's interface orientation as last
-// read on the main queue by the process-wide reader the device checks use:
-// interfacePending until the main queue first answers, and interfaceUnknown
-// outside an app or without a window scene. Frames get theirs with each
-// buffer instead.
+// currentInterfaceOrientation is the app's interface orientation as the
+// capture code's orientation reader last read it on the main queue, from a
+// reader of its own with no camera: interfacePending until the main queue
+// first answers, and interfaceUnknown outside an app or without a window
+// scene. Frames get theirs, from their camera's reader, with each buffer.
 func currentInterfaceOrientation() interfaceOrientation {
 	return interfaceOrientation(C.ntcam_interface_orientation())
 }
