@@ -57,32 +57,45 @@ func checkTurns(t *testing.T, name string, f *avFrames, steps []turnStep) {
 }
 
 // On iOS 27 and later the coordinator's angle for the interface orientation
-// is the turn, for any camera however it is mounted. A front camera whose
-// buffer is already upright in portrait, which the table would turn a
-// quarter turn, is not turned; a camera mounted as the table expects is
-// turned as before.
+// is the turn, for any camera however it is mounted. The fixtures are the
+// angles for portrait, landscape right (port on the right), landscape left
+// and upside down: for cameras mounted as phones long had them they equal
+// the table's turns; for a camera whose buffer is upright in portrait they
+// are a quarter turn less, so the front camera's buffer is not turned in
+// portrait, where the table would turn it.
 func TestAVTurnsFromTheInterfaceAngle(t *testing.T) {
-	for _, position := range []Position{PositionFront, PositionBack} {
-		upright := &avFrames{upright: true, position: position}
-		checkTurns(t, fmt.Sprintf("%v camera upright in portrait", position), upright, []turnStep{
-			{interfacePortrait, angle(0), angle(0), 0, turnInterfaceAngle},
-			{interfaceLandscapeRight, angle(270), angle(270), 3, turnInterfaceAngle},
-			{interfaceLandscapeLeft, angle(90), angle(90), 1, turnInterfaceAngle},
-			{interfacePortraitUpsideDown, angle(180), angle(180), 2, turnInterfaceAngle},
-			// It follows the interface, not gravity: a portrait interface
-			// on a device held sideways keeps the portrait turn.
-			{interfacePortrait, angle(90), angle(0), 0, turnInterfaceAngle},
-			// An unknown interface is asked for as portrait.
-			{interfaceUnknown, angle(0), angle(0), 0, turnInterfaceAngle},
-		})
+	orientations := []interfaceOrientation{interfacePortrait, interfaceLandscapeRight, interfaceLandscapeLeft, interfacePortraitUpsideDown}
+	for _, c := range []struct {
+		name         string
+		position     Position
+		angles       [4]int
+		conventional bool
+	}{
+		{"conventional front camera", PositionFront, [4]int{90, 180, 0, 270}, true},
+		{"conventional back camera", PositionBack, [4]int{90, 0, 180, 270}, true},
+		{"front camera upright in portrait", PositionFront, [4]int{0, 90, 270, 180}, false},
+		{"back camera upright in portrait", PositionBack, [4]int{0, 270, 90, 180}, false},
+	} {
+		f := &avFrames{upright: true, position: c.position}
+		var steps []turnStep
+		for i, o := range orientations {
+			if table := uprightTurns(c.position, o); c.conventional && c.angles[i] != 90*table {
+				t.Fatalf("%s, interface %d: fixture %d degrees, table %d quarter turns", c.name, o, c.angles[i], table)
+			}
+			steps = append(steps, turnStep{o, angle(c.angles[i]), angle(c.angles[i]), c.angles[i] / 90, turnInterfaceAngle})
+		}
+		// It follows the interface, not gravity: a portrait interface on
+		// a device held port-right keeps the portrait angle's turn.
+		steps = append(steps, turnStep{interfacePortrait, angle(c.angles[1]), angle(c.angles[0]), c.angles[0] / 90, turnInterfaceAngle})
+		// An angle a little off a quarter turn counts as that turn.
+		steps = append(steps, turnStep{interfacePortrait, avAngle{}, angle(c.angles[0] + 7), c.angles[0] / 90, turnInterfaceAngle})
+		checkTurns(t, c.name, f, steps)
+		if !c.conventional {
+			if table := uprightTurns(c.position, interfacePortrait); table == c.angles[0]/90 {
+				t.Fatalf("%s: the table agrees in portrait", c.name)
+			}
+		}
 	}
-	classic := &avFrames{upright: true, position: PositionFront}
-	checkTurns(t, "front camera mounted as the table expects", classic, []turnStep{
-		{interfacePortrait, angle(90), angle(90), uprightTurns(PositionFront, interfacePortrait), turnInterfaceAngle},
-		{interfaceLandscapeRight, angle(180), angle(180), uprightTurns(PositionFront, interfaceLandscapeRight), turnInterfaceAngle},
-		{interfaceLandscapeLeft, angle(0), angle(0), uprightTurns(PositionFront, interfaceLandscapeLeft), turnInterfaceAngle},
-		{interfacePortrait, angle(91), angle(89), 1, turnInterfaceAngle},
-	})
 }
 
 // Where there is no coordinator, before iOS 17 or outside an app, the

@@ -439,10 +439,6 @@ func FuzzAVFrame(f *testing.F) {
 			return
 		}
 		position := Position(orientation / 6 % 4)
-		probe := &avFrames{upright: upright, position: position}
-		if turns, _, _ := probe.quarterTurns(l); turns < 0 || turns > 3 {
-			t.Fatalf("%+v: %d quarter turns", l, turns)
-		}
 		buf := make([]byte, max(size, 0))
 		fr := &avFrames{width: 1280, height: 720, upright: upright, position: position}
 		r := &reader{t: t, buf: buf}

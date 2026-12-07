@@ -308,18 +308,21 @@ func checkUpright(t *testing.T, d Device) {
 			t.Errorf("interface %d: no frame within 3 s", step.orientation)
 			continue
 		}
-		// The turn the capture code gives: on iOS 27 and later the
-		// coordinator's angle for the interface. On iOS 17 to 26 it is the
-		// table offset by what the capture code learned at the start,
-		// which this check cannot see, so the table stands in for it here.
+		// The turn the capture code gives, by its own rule from the same
+		// inputs: the coordinator's angle for the interface where there is
+		// a usable one (iOS 27 and later), else the table. The quarter
+		// turns applied to the buffer are that, less the connection's own.
 		table := uprightTurns(d.Position, step.orientation)
-		turns, from := table, "the table"
+		var relative avAngle
 		forInterface := "unavailable"
 		if a, ok := ioscheck.InterfaceAngle(d.ID, int(step.orientation)); ok {
 			forInterface = fmt.Sprintf("%d°", a)
-			if q, ok := (avAngle{degrees: a, read: true}).quarter(); ok {
-				turns, from = q, "the coordinator's angle for the interface"
-			}
+			relative = avAngle{degrees: a, read: true}
+		}
+		turns, source, _ := (&avFrames{upright: true, position: d.Position}).quarterTurns(avLayout{orientation: step.orientation, relative: relative})
+		from := map[turnSource]string{turnInterfaceAngle: "the coordinator's angle for the interface", turnTable: "the table"}[source]
+		if _, _, rotation, ok := ioscheck.Connection(); ok && rotation > 0 {
+			turns = (turns - rotation/90%4 + 4) % 4
 		}
 		buffer := size
 		if turns%2 == 1 {
@@ -336,13 +339,14 @@ func checkUpright(t *testing.T, d Device) {
 		// Held upright, the interface follows the device, so the
 		// coordinator's horizon-level angle should match its angle for the
 		// interface. Either may differ from the table, which assumes how
-		// the camera is mounted; the person's answer decides.
+		// the camera is mounted; the person's answer decides. The horizon
+		// angle is logged only: it never sets the turn.
 		horizon := "unavailable"
 		time.Sleep(time.Second)
 		if a, ok := ioscheck.HorizonAngle(d.ID); ok {
 			horizon = fmt.Sprintf("%d°", a)
 		}
-		t.Logf("interface %d: frame %dx%d after %v, %d frames since turning; %d quarter turns from %s (table %d, coordinator horizon-level %s, for the interface %s); from a %dx%d buffer (fitted into the box) for the %dx%d mode; %s",
+		t.Logf("interface %d: frame %dx%d after %v, %d frames since turning; %d quarter turns applied, from %s (table %d, coordinator horizon-level %s, for the interface %s); from a %dx%d buffer (fitted into the box) for the %dx%d mode; %s",
 			step.orientation, size.X, size.Y, time.Since(turned).Round(time.Millisecond), l.frames.Load()-before, turns, from, table, horizon, forInterface,
 			buffer.X, buffer.Y, l.mode.Width, l.mode.Height, shape)
 		checkLooksUpright(t, ctx, d.Position, step.orientation, size)
