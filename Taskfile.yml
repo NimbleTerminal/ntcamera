@@ -181,11 +181,11 @@ tasks:
       - go test -mod=readonly -race ./...
 
   fuzz:
-    desc: Fuzz native camera mode selection (FUZZTIME per target)
+    desc: Fuzz native camera mode selection and AVFoundation buffer layouts (FUZZTIME per target)
     vars:
       FUZZTIME: '{{.FUZZTIME | default "10s"}}'
     cmds:
-      - for: [FuzzChooseMode, FuzzChooseAVFoundationMode]
+      - for: [FuzzChooseMode, FuzzChooseAVFoundationMode, FuzzAVFrame]
         cmd: go test -mod=readonly -run '^$' -fuzz '^{{.ITEM}}$' -fuzztime '{{.FUZZTIME}}' .
       - go test -mod=readonly -run '^$' -fuzz '^FuzzCaptureRange$' -fuzztime '{{.FUZZTIME}}' ./internal/v4l2
 

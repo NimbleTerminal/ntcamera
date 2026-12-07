@@ -391,3 +391,32 @@ func TestAVSizeChangesKeepTheSessionPlaying(t *testing.T) {
 		t.Fatalf("state %v", session.State())
 	}
 }
+
+// Whatever numbers the bridge reports for a buffer of the size it says, a
+// frame reads nothing past the buffer, never panics, and is an error or a
+// picture that fits the box.
+func FuzzAVFrame(f *testing.F) {
+	f.Add(uint32(fourCCBGRA), 16, 9, 64, 576, 0, 64, 64, false, uint8(1))
+	f.Add(uint32(fourCCBGRA), 9, 16, 40, 640, 90, 8, 8, true, uint8(3))
+	f.Add(uint32(0x34323066), 16, 9, 64, 576, 0, 64, 64, false, uint8(0))
+	f.Add(uint32(fourCCBGRA), 1<<20, 1, 1<<22, 1<<20, 0, 4096, 4096, true, uint8(2))
+	f.Add(uint32(fourCCBGRA), 3, 5, -12, 60, -270, 1, 1, true, uint8(4))
+	f.Fuzz(func(t *testing.T, format uint32, width, height, stride, size, rotation, boxW, boxH int, upright bool, orientation uint8) {
+		// The bridge reports CoreVideo's data size, which the buffer holds.
+		// ntmediabox gives a box of 1 to 4096 a side.
+		if size > 1<<20 || boxW < 1 || boxH < 1 || boxW > ntmediabox.MaxFrameSide || boxH > ntmediabox.MaxFrameSide {
+			t.Skip()
+		}
+		buf := make([]byte, max(size, 0))
+		fr := &avFrames{width: 1280, height: 720, upright: upright, position: Position(orientation % 4)}
+		l := avLayout{format: format, width: width, height: height, stride: stride, size: size, rotation: rotation}
+		r := &reader{t: t, buf: buf}
+		pix, w, h, err := fr.frame(l, r.read, func() interfaceOrientation { return interfaceOrientation(int(orientation%6) - 1) }, boxW, boxH)
+		if err != nil || pix == nil {
+			return
+		}
+		if w < 1 || h < 1 || w > boxW || h > boxH || len(pix) != 4*w*h {
+			t.Fatalf("%+v into %dx%d: %dx%d with %d bytes", l, boxW, boxH, w, h, len(pix))
+		}
+	})
+}
