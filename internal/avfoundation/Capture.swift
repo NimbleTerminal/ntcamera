@@ -14,6 +14,8 @@ private final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
     private let samples = DispatchQueue(label: "dev.nimbleterminal.camera.samples")
     private let lock = NSLock()
     private var latest: CVPixelBuffer?
+    // The degrees the video connection turned latest, clockwise.
+    private var latestRotation = 0
     // The running session's last interruption reason, an
     // AVCaptureSession.InterruptionReason raw value, or 0 once it ended, and
     // the session whose notices count. AVFoundation posts the notifications
@@ -51,10 +53,21 @@ private final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
         }
         selectedID = camera.uniqueID
         position = positionCode(camera)
-        guard let format = camera.formats.first(where: {
+        let sized = camera.formats.filter {
             let size = CMVideoFormatDescriptionGetDimensions($0.formatDescription)
             return size.width == width && size.height == height
-        }) else { return 4 }
+        }
+#if os(iOS)
+        // Of the formats with that size, take an 8-bit 4:2:0 one, which
+        // every iOS camera offers at each of its video sizes and the output
+        // converts to BGRA, before any other, such as a RAW one, whose
+        // buffers might never come in BGRA.
+        let ordinary: [OSType] = [kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange]
+        let preferred = sized.first { ordinary.contains(CMFormatDescriptionGetMediaSubType($0.formatDescription)) }
+        guard let format = preferred ?? sized.first else { return 4 }
+#else
+        guard let format = sized.first else { return 4 }
+#endif
         let session = AVCaptureSession()
         let output = AVCaptureVideoDataOutput()
         guard let input = try? AVCaptureDeviceInput(device: camera) else { return 5 }
@@ -197,17 +210,28 @@ private final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
     func captureOutput(_ output: AVCaptureOutput, didOutput sample: CMSampleBuffer,
                        from connection: AVCaptureConnection) {
         guard CMSampleBufferDataIsReady(sample), let image = CMSampleBufferGetImageBuffer(sample) else { return }
+        // start pins the rotation to zero; Go turns back whatever the
+        // connection did all the same. An angle that is no number is -1,
+        // which Go reports.
+        var rotation = 0
+#if os(iOS)
+        if #available(iOS 17.0, *) {
+            let angle = connection.videoRotationAngle
+            rotation = angle.isFinite && abs(angle) <= 3600 ? Int(angle.rounded()) : -1
+        }
+#endif
         lock.lock()
         latest = image
+        latestRotation = rotation
         lock.unlock()
     }
 
-    func take() -> CVPixelBuffer? {
+    func take() -> (CVPixelBuffer, Int)? {
         lock.lock()
         defer { lock.unlock() }
-        let image = latest
+        guard let image = latest else { return nil }
         latest = nil
-        return image
+        return (image, latestRotation)
     }
 }
 
@@ -235,28 +259,33 @@ public func destroy(_ ptr: UnsafeMutableRawPointer) {
     autoreleasepool { Unmanaged<Camera>.fromOpaque(ptr).release() }
 }
 
-// The retained buffer and read lock live only through one Go sampling operation.
+// Hands over the latest buffer, as it came, for Go to check and read: its
+// size need not be the one asked for. layout receives eight numbers: 1 if
+// there was a buffer (else 0 and nothing more), its pixel format, width,
+// height, bytes per row and data size, the degrees the connection turned
+// it, and the CVReturn of its read lock. The buffer comes back retained and
+// locked, with base set to its base address, only when the lock succeeded.
+// The retained buffer and read lock live only through one Go sampling
+// operation, until ntcam_return.
 @_cdecl("ntcam_take")
-public func take(_ ptr: UnsafeMutableRawPointer, _ width: Int32, _ height: Int32,
-                 _ base: UnsafeMutablePointer<UnsafeRawPointer?>, _ stride: UnsafeMutablePointer<Int>) -> UnsafeMutableRawPointer? {
+public func take(_ ptr: UnsafeMutableRawPointer, _ base: UnsafeMutablePointer<UnsafeRawPointer?>,
+                 _ layout: UnsafeMutablePointer<Int>) -> UnsafeMutableRawPointer? {
     autoreleasepool {
-        let device = camera(ptr)
-        guard let image = device.take() else { return nil }
-        guard CVPixelBufferGetPixelFormatType(image) == kCVPixelFormatType_32BGRA,
-              CVPixelBufferGetWidth(image) == Int(width), CVPixelBufferGetHeight(image) == Int(height),
-              CVPixelBufferLockBaseAddress(image, .readOnly) == kCVReturnSuccess else {
-            stride.pointee = -1
-            return nil
-        }
-        let row = CVPixelBufferGetBytesPerRow(image)
-        guard let data = CVPixelBufferGetBaseAddress(image), row >= Int(width) * 4,
-              row <= CVPixelBufferGetDataSize(image) / Int(height) else {
-            CVPixelBufferUnlockBaseAddress(image, .readOnly)
-            stride.pointee = -1
-            return nil
-        }
-        base.pointee = UnsafeRawPointer(data)
-        stride.pointee = row
+        base.pointee = nil
+        for i in 0..<8 { layout[i] = 0 }
+        guard let taken = camera(ptr).take() else { return nil }
+        let (image, rotation) = taken
+        layout[0] = 1
+        layout[1] = Int(CVPixelBufferGetPixelFormatType(image))
+        layout[2] = CVPixelBufferGetWidth(image)
+        layout[3] = CVPixelBufferGetHeight(image)
+        layout[4] = CVPixelBufferGetBytesPerRow(image)
+        layout[5] = CVPixelBufferGetDataSize(image)
+        layout[6] = rotation
+        let locked = CVPixelBufferLockBaseAddress(image, .readOnly)
+        layout[7] = Int(locked)
+        guard locked == kCVReturnSuccess else { return nil }
+        base.pointee = UnsafeRawPointer(CVPixelBufferGetBaseAddress(image))
         return Unmanaged.passRetained(image).toOpaque()
     }
 }

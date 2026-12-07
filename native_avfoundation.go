@@ -13,7 +13,7 @@ int32_t ntcam_start(void *cam, int32_t width, int32_t height);
 void ntcam_stop(void *cam);
 void ntcam_destroy(void *cam);
 int32_t ntcam_running(void *cam);
-void *ntcam_take(void *cam, int32_t width, int32_t height, const void **pixels, intptr_t *stride);
+void *ntcam_take(void *cam, const void **pixels, intptr_t *layout);
 void ntcam_return(void *buffer);
 int32_t ntcam_authorization(void);
 void ntcam_request_access(void);
@@ -35,17 +35,10 @@ import (
 
 type avCamera struct {
 	ptr                unsafe.Pointer
-	width, height      int
 	permissionDeadline time.Time
 
-	// upright turns each frame for the interface orientation of the
-	// moment it is sampled. position is the started camera's.
-	upright  bool
-	position Position
-
-	// sampler keeps the converted frame's memory for the next frame:
-	// Serve has sent a frame before it asks for another.
-	sampler avfoundation.Sampler
+	// frames checks and samples each buffer the bridge hands over.
+	frames avFrames
 }
 
 func newAVCamera(device string) *avCamera {
@@ -63,8 +56,8 @@ func (c *avCamera) Start(format string, width, height int) error {
 	switch code := C.ntcam_start(c.ptr, C.int32_t(width), C.int32_t(height)); code {
 	case 0:
 		c.permissionDeadline = time.Time{}
-		c.width, c.height = width, height
-		c.position = Position(C.ntcam_position(c.ptr))
+		c.frames.width, c.frames.height = width, height
+		c.frames.position = Position(C.ntcam_position(c.ptr))
 		return nil
 	case 1:
 		if c.permissionDeadline.IsZero() {
@@ -82,34 +75,32 @@ func (c *avCamera) Start(format string, width, height int) error {
 func (c *avCamera) Release() error {
 	c.permissionDeadline = time.Time{}
 	C.ntcam_stop(c.ptr)
-	c.sampler = avfoundation.Sampler{}
+	c.frames.sampler = avfoundation.Sampler{}
 	return nil
 }
 
+// Frame samples the latest buffer at the size and stride it came with,
+// which need not be the size asked for (see avFrames.frame).
 func (c *avCamera) Frame(boxW, boxH int) ([]byte, int, int, error) {
 	var data unsafe.Pointer
-	var stride C.intptr_t
-	sample := C.ntcam_take(c.ptr, C.int32_t(c.width), C.int32_t(c.height), &data, &stride)
-	if sample == nil {
-		if stride < 0 {
-			return nil, 0, 0, errors.New("AVFoundation returned an unexpected pixel layout")
-		}
+	var raw [8]C.intptr_t
+	sample := C.ntcam_take(c.ptr, &data, &raw[0])
+	if sample != nil {
+		defer C.ntcam_return(sample)
+	}
+	if raw[0] == 0 {
 		return nil, 0, 0, c.alive()
 	}
-	defer C.ntcam_return(sample)
-	if data == nil || stride < C.intptr_t(c.width*4) || stride > (256<<20)/C.intptr_t(c.height) {
-		return nil, 0, 0, errors.New("invalid camera row stride")
+	l := avLayout{
+		format: uint32(raw[1]), width: int(raw[2]), height: int(raw[3]),
+		stride: int(raw[4]), size: int(raw[5]), rotation: int(raw[6]), lock: int(raw[7]),
 	}
-	src := unsafe.Slice((*byte)(data), int(stride)*c.height)
-	orientation := interfaceUnknown
-	if c.upright {
-		orientation = currentInterfaceOrientation()
+	if sample == nil && l.lock == 0 {
+		// The bridge kept the buffer without saying why.
+		l.lock = -1
 	}
-	turns, deliver := frameTurns(c.upright, c.position, orientation)
-	if !deliver {
-		return nil, 0, 0, nil
-	}
-	return c.sampler.Turned(src, c.width, c.height, int(stride), boxW, boxH, turns)
+	l.unmapped = sample != nil && data == nil
+	return c.frames.frame(l, func(n int) []byte { return unsafe.Slice((*byte)(data), n) }, currentInterfaceOrientation, boxW, boxH)
 }
 
 // alive reports a capture session that has stopped by itself, as after a

@@ -42,7 +42,7 @@ func startHelper(_ WorkerConfig, mode Mode, opts captureOptions, onStatus func(n
 		defer close(done)
 		defer backend.Close()
 		camera := newAVCamera(mode.Device)
-		camera.upright = opts.upright
+		camera.frames.upright = opts.upright
 		defer camera.destroy()
 		serveWith(backend, mode.Device, camera, opts)
 	}()
