@@ -266,8 +266,10 @@ public func destroy(_ ptr: UnsafeMutableRawPointer) {
 // it, and the CVReturn of its read lock. The buffer comes back retained and
 // locked, with base set to its base address, only when the lock succeeded.
 // The retained buffer and read lock live only through one Go sampling
-// operation, until ntcam_return.
-@_cdecl("ntcam_take")
+// operation, until ntcam_return. It replaces ntcam_take, which took the
+// size asked for, under a new name so that Go code and a bridge built from
+// different revisions fail to link rather than disagree at run time.
+@_cdecl("ntcam_take_buffer")
 public func take(_ ptr: UnsafeMutableRawPointer, _ base: UnsafeMutablePointer<UnsafeRawPointer?>,
                  _ layout: UnsafeMutablePointer<Int>) -> UnsafeMutableRawPointer? {
     autoreleasepool {

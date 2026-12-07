@@ -13,7 +13,7 @@ int32_t ntcam_start(void *cam, int32_t width, int32_t height);
 void ntcam_stop(void *cam);
 void ntcam_destroy(void *cam);
 int32_t ntcam_running(void *cam);
-void *ntcam_take(void *cam, const void **pixels, intptr_t *layout);
+void *ntcam_take_buffer(void *cam, const void **pixels, intptr_t *layout);
 void ntcam_return(void *buffer);
 int32_t ntcam_authorization(void);
 void ntcam_request_access(void);
@@ -84,7 +84,7 @@ func (c *avCamera) Release() error {
 func (c *avCamera) Frame(boxW, boxH int) ([]byte, int, int, error) {
 	var data unsafe.Pointer
 	var raw [8]C.intptr_t
-	sample := C.ntcam_take(c.ptr, &data, &raw[0])
+	sample := C.ntcam_take_buffer(c.ptr, &data, &raw[0])
 	if sample != nil {
 		defer C.ntcam_return(sample)
 	}
