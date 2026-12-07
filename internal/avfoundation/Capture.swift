@@ -4,15 +4,25 @@ import Foundation
 import UIKit
 #endif
 
-// The numbers ntcam_take_buffer reports about a buffer, by their place in
+// The numbers ntcam_take_frame reports about a buffer, by their place in
 // its layout array. avframe.go names the same places in the same order.
 private enum LayoutSlot: Int, CaseIterable {
-    case taken, format, width, height, stride, size, rotation, lock
+    case taken, format, width, height, stride, size, rotation, lock, interface, horizonAngle, interfaceAngle
 }
 
 // The rotation reported for a connection whose angle is not a finite
 // number. avframe.go's avRotationNotFinite is the same.
 private let rotationNotFinite = Int(Int32.min)
+
+// The angle reported where none was read. avframe.go's avAngleNone is the
+// same.
+private let angleNone = Int(Int32.min) + 1
+
+// An angle in whole degrees, held within a billion so that it converts, or
+// rotationNotFinite.
+private func degrees(_ angle: CGFloat) -> Int {
+    angle.isFinite ? Int(min(max(angle, -1e9), 1e9).rounded()) : rotationNotFinite
+}
 
 // Go serializes session operations. Only the sample delegate runs concurrently.
 private final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
@@ -24,6 +34,10 @@ private final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
     private let samples = DispatchQueue(label: "dev.nimbleterminal.camera.samples")
     private let lock = NSLock()
     private var latest: CVPixelBuffer?
+#if os(iOS)
+    // What upright frames need from the main queue for this camera.
+    let orientation = CameraOrientation()
+#endif
     // The degrees the video connection turned latest, clockwise.
     private var latestRotation = 0
     // The running session's last interruption reason, an
@@ -127,9 +141,10 @@ private final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
         output.setSampleBufferDelegate(self, queue: samples)
         session.commitConfiguration()
 #if os(iOS)
-        // Ask for a fresh interface orientation while the session starts,
-        // so the first upright frame need not wait long for it.
-        InterfaceOrientation.shared.prime()
+        // Ask for a fresh interface orientation, and the rotation
+        // coordinator's angles for this camera, while the session starts,
+        // so the first upright frame need not wait long for them.
+        orientation.prime(camera)
         observeInterruptions(session)
 #endif
         session.startRunning()
@@ -227,8 +242,7 @@ private final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
         var rotation = 0
 #if os(iOS)
         if #available(iOS 17.0, *) {
-            let angle = connection.videoRotationAngle
-            rotation = angle.isFinite ? Int(min(max(angle, -1e9), 1e9).rounded()) : rotationNotFinite
+            rotation = degrees(connection.videoRotationAngle)
         }
 #endif
         lock.lock()
@@ -274,21 +288,34 @@ public func destroy(_ ptr: UnsafeMutableRawPointer) {
 // size need not be the one asked for. layout receives one number for each
 // LayoutSlot: 1 if there was a buffer (else 0 and nothing more), its pixel
 // format, width, height, bytes per row and data size, the degrees the
-// connection turned it, and the CVReturn of its read lock. The buffer comes back retained and
-// locked, with base set to its base address, only when the lock succeeded.
-// The retained buffer and read lock live only through one Go sampling
-// operation, until ntcam_return. It replaces ntcam_take, which took the
-// size asked for, under a new name so that Go code and a bridge built from
-// different revisions fail to link rather than disagree at run time.
-@_cdecl("ntcam_take_buffer")
-public func take(_ ptr: UnsafeMutableRawPointer, _ base: UnsafeMutablePointer<UnsafeRawPointer?>,
+// connection turned it, the CVReturn of its read lock, and for an upright
+// frame what the main queue last read for it (CameraOrientation), else 0
+// and angleNone. The buffer comes back retained and locked, with base set
+// to its base address, only when the lock succeeded. The retained buffer
+// and read lock live only through one Go sampling operation, until
+// ntcam_return. Each change to its arguments gives it a new name (it was
+// ntcam_take, then ntcam_take_buffer), so that Go code and a bridge built
+// from different revisions fail to link rather than disagree at run time.
+@_cdecl("ntcam_take_frame")
+public func take(_ ptr: UnsafeMutableRawPointer, _ upright: Int32, _ base: UnsafeMutablePointer<UnsafeRawPointer?>,
                  _ layout: UnsafeMutablePointer<Int>) -> UnsafeMutableRawPointer? {
     autoreleasepool {
         base.pointee = nil
         func set(_ slot: LayoutSlot, _ value: Int) { layout[slot.rawValue] = value }
         for slot in LayoutSlot.allCases { set(slot, 0) }
-        guard let taken = camera(ptr).take() else { return nil }
+        set(.horizonAngle, angleNone)
+        set(.interfaceAngle, angleNone)
+        let device = camera(ptr)
+        guard let taken = device.take() else { return nil }
         let (image, rotation) = taken
+#if os(iOS)
+        if upright != 0 {
+            let read = device.orientation.current()
+            set(.interface, read.interface)
+            set(.horizonAngle, read.horizon)
+            set(.interfaceAngle, read.relative)
+        }
+#endif
         set(.taken, 1)
         set(.format, Int(CVPixelBufferGetPixelFormatType(image)))
         set(.width, CVPixelBufferGetWidth(image))
@@ -430,13 +457,100 @@ private final class InterfaceOrientation {
 
     // The foreground scene's orientation. A process that is not an app,
     // such as a bare test binary, has no shared application.
-    private static func read() -> Int {
+    fileprivate static func read() -> Int {
         guard let app = UIApplication.value(forKey: "sharedApplication") as? UIApplication else { return 0 }
         let scenes = app.connectedScenes.compactMap { $0 as? UIWindowScene }
         let scene = scenes.first { $0.activationState == .foregroundActive }
             ?? scenes.first { $0.activationState == .foregroundInactive }
             ?? scenes.first
         return scene?.effectiveGeometry.interfaceOrientation.rawValue ?? 0
+    }
+}
+#endif
+
+#if os(iOS)
+// What one camera's upright frames need from the main queue: the app's
+// interface orientation (as InterfaceOrientation reads it), and from
+// AVFoundation's rotation coordinator for the camera its horizon-level
+// capture angle, on iOS 17 and later, and its angle relative to that
+// interface orientation, on iOS 27 and later. The coordinator is made, and
+// its angles read, on the main queue, where it delivers its updates. As
+// with InterfaceOrientation, a reader on another thread gets the last
+// values read and queues a fresh read, so capture never waits for the main
+// thread. Outside an app the interface is 0 and no angle is read.
+private final class CameraOrientation {
+    private let inApp = Bundle.main.bundleURL.pathExtension == "app"
+    private let lock = NSLock()
+    private var interface = -1
+    private var horizon = angleNone
+    private var relative = angleNone
+    private var pending = false
+    private weak var device: AVCaptureDevice?
+    // An AVCaptureDevice.RotationCoordinator, touched only on the main queue.
+    private var coordinator: AnyObject?
+
+    // Forgets the last values, which may be another camera's or stale, and
+    // asks again for this camera. Go drops upright frames from a front or
+    // back camera until the answer comes.
+    func prime(_ camera: AVCaptureDevice) {
+        guard inApp else { return }
+        lock.lock()
+        device = camera
+        interface = -1
+        horizon = angleNone
+        relative = angleNone
+        lock.unlock()
+        schedule()
+    }
+
+    func current() -> (interface: Int, horizon: Int, relative: Int) {
+        guard inApp else { return (0, angleNone, angleNone) }
+        lock.lock()
+        let values = (interface, horizon, relative)
+        lock.unlock()
+        schedule()
+        return values
+    }
+
+    private func schedule() {
+        lock.lock()
+        let first = !pending
+        pending = true
+        lock.unlock()
+        if first {
+            DispatchQueue.main.async { self.refresh() }
+        }
+    }
+
+    private func refresh() {
+        let interface = InterfaceOrientation.read()
+        lock.lock()
+        let camera = device
+        lock.unlock()
+        var horizon = angleNone, relative = angleNone
+        if #available(iOS 17.0, *), let camera {
+            let rotation: AVCaptureDevice.RotationCoordinator
+            if let made = coordinator as? AVCaptureDevice.RotationCoordinator, made.device === camera {
+                rotation = made
+            } else {
+                rotation = AVCaptureDevice.RotationCoordinator(device: camera, previewLayer: nil)
+                coordinator = rotation
+            }
+            horizon = degrees(rotation.videoRotationAngleForHorizonLevelCapture)
+            if #available(iOS 27.0, *) {
+                // AVCaptureVideoOrientation and UIInterfaceOrientation
+                // number the four orientations alike. An unknown interface
+                // counts as portrait, as in Go's turn table.
+                let toward = AVCaptureVideoOrientation(rawValue: interface) ?? .portrait
+                relative = degrees(rotation.videoRotationAngleRelative(toDeviceOrientation: toward))
+            }
+        }
+        lock.lock()
+        self.interface = interface
+        self.horizon = horizon
+        self.relative = relative
+        pending = false
+        lock.unlock()
     }
 }
 #endif

@@ -51,8 +51,6 @@ func (r *reader) read(n int) []byte {
 	return r.buf[:n:n]
 }
 
-func portrait() interfaceOrientation { return interfacePortrait }
-
 // sourceOf returns the source pixel an output RGBA pixel came from, after
 // checking it came from a buffer tagged tag.
 func sourceOf(t *testing.T, pix []byte, w, x, y int, tag byte) (int, int) {
@@ -103,7 +101,7 @@ func TestAVFramesReadTheDeliveredSize(t *testing.T) {
 			f := &avFrames{width: 16, height: 9}
 			buf, l := bgraBuffer(c.width, c.height, c.pad, 1)
 			r := &reader{t: t, buf: buf}
-			pix, w, h, err := f.frame(l, r.read, portrait, 64, 64)
+			pix, w, h, err := f.frame(l, r.read, 64, 64)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -122,7 +120,7 @@ func TestAVFramesTurnADeliveredSize(t *testing.T) {
 	f := &avFrames{width: 16, height: 9, upright: true, position: PositionFront}
 	buf, l := bgraBuffer(9, 16, 12, 2)
 	r := &reader{t: t, buf: buf}
-	pix, w, h, err := f.frame(l, r.read, portrait, 64, 64)
+	pix, w, h, err := f.frame(l, r.read, 64, 64)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +129,7 @@ func TestAVFramesTurnADeliveredSize(t *testing.T) {
 	}
 	checkPicture(t, pix, w, h, 2, func(x, y int) (int, int) { return y, 16 - 1 - x })
 	// Into a box smaller than the buffer, the turned picture shrinks to fit.
-	if _, w, h, err = f.frame(l, r.read, portrait, 8, 8); err != nil || w != 8 || h != 4 {
+	if _, w, h, err = f.frame(l, r.read, 8, 8); err != nil || w != 8 || h != 4 {
 		t.Fatalf("into an 8x8 box: %dx%d, %v", w, h, err)
 	}
 }
@@ -145,7 +143,7 @@ func TestAVFramesFollowASizeThatChanges(t *testing.T) {
 		tag := byte(10 + i)
 		buf, l := bgraBuffer(size.X, size.Y, 4*i, tag)
 		r := &reader{t: t, buf: buf}
-		pix, w, h, err := f.frame(l, r.read, portrait, 64, 64)
+		pix, w, h, err := f.frame(l, r.read, 64, 64)
 		if err != nil {
 			t.Fatalf("buffer %d, %v: %v", i, size, err)
 		}
@@ -177,7 +175,7 @@ func TestAVFramesUndoAConnectionsTurn(t *testing.T) {
 		}
 		l := avLayout{format: fourCCBGRA, width: 9, height: 16, stride: stride, size: len(buf), rotation: c.rotation}
 		r := &reader{t: t, buf: buf}
-		pix, w, h, err := f.frame(l, r.read, portrait, 64, 64)
+		pix, w, h, err := f.frame(l, r.read, 64, 64)
 		if err != nil {
 			t.Fatalf("rotation %d: %v", c.rotation, err)
 		}
@@ -211,7 +209,7 @@ func avFrameError(t *testing.T, l avLayout, buf []byte) error {
 			}
 		}()
 		var pix []byte
-		pix, _, _, err = f.frame(l, r.read, portrait, 64, 64)
+		pix, _, _, err = f.frame(l, r.read, 64, 64)
 		if err == nil {
 			t.Fatalf("%+v: accepted, giving %d bytes", l, len(pix))
 		}
@@ -341,7 +339,7 @@ func (c *avScript) Frame(boxW, boxH int) ([]byte, int, int, error) {
 	}
 	c.next++
 	buf := c.buffers[i]
-	return c.frames.frame(c.layouts[i], func(n int) []byte { return buf[:n:n] }, portrait, boxW, boxH)
+	return c.frames.frame(c.layouts[i], func(n int) []byte { return buf[:n:n] }, boxW, boxH)
 }
 
 func (c *avScript) add(buf []byte, l avLayout) {
@@ -408,22 +406,25 @@ func TestAVSizeChangesKeepTheSessionPlaying(t *testing.T) {
 	}
 }
 
-// Whatever numbers the bridge reports for a buffer of the size it says, and
+// Whatever numbers the bridge reports for a buffer of the size it says,
+// including the interface orientation and the coordinator's angles, and
 // whether it handed the buffer back with an address, a frame never panics
 // and reads nothing past the buffer. A rejected or dropped buffer is not
 // read at all, a buffer whose lock failed or that has no address is
 // rejected, and an accepted one gives a picture that fits the box.
 func FuzzAVFrame(f *testing.F) {
-	f.Add(1, int(fourCCBGRA), 16, 9, 64, 576, 0, 0, true, true, 64, 64, false, uint8(1))
-	f.Add(1, int(fourCCBGRA), 9, 16, 40, 640, 90, 0, true, true, 8, 8, true, uint8(3))
-	f.Add(1, 0x34323066, 16, 9, 64, 576, 0, 0, true, true, 64, 64, false, uint8(0))
-	f.Add(1, int(fourCCBGRA), 1<<20, 1, 1<<22, 1<<20, 0, 0, true, true, 4096, 4096, true, uint8(2))
-	f.Add(1, int(fourCCBGRA), 3, 5, -12, 60, -270, 0, true, true, 1, 1, true, uint8(4))
-	f.Add(1, int(fourCCBGRA), 16, 9, 64, 576, 0, -6660, false, false, 64, 64, false, uint8(1))
-	f.Add(1, int(fourCCBGRA), 16, 9, 64, 576, 0, 0, true, false, 64, 64, false, uint8(1))
-	f.Add(1, int(fourCCBGRA), 16, 9, 64, 576, avRotationNotFinite, 0, true, true, 64, 64, false, uint8(1))
-	f.Add(0, 0, 0, 0, 0, 0, 0, 0, false, false, 64, 64, false, uint8(1))
-	f.Fuzz(func(t *testing.T, taken, format, width, height, stride, size, rotation, lock int, handed, mapped bool, boxW, boxH int, upright bool, orientation uint8) {
+	none := avAngleNone
+	f.Add(1, int(fourCCBGRA), 16, 9, 64, 576, 0, 0, true, true, 64, 64, false, uint8(1), none, none)
+	f.Add(1, int(fourCCBGRA), 9, 16, 40, 640, 90, 0, true, true, 8, 8, true, uint8(3), 90, none)
+	f.Add(1, 0x34323066, 16, 9, 64, 576, 0, 0, true, true, 64, 64, false, uint8(0), none, none)
+	f.Add(1, int(fourCCBGRA), 1<<20, 1, 1<<22, 1<<20, 0, 0, true, true, 4096, 4096, true, uint8(2), 0, 0)
+	f.Add(1, int(fourCCBGRA), 3, 5, -12, 60, -270, 0, true, true, 1, 1, true, uint8(4), 270, 180)
+	f.Add(1, int(fourCCBGRA), 16, 9, 64, 576, 0, -6660, false, false, 64, 64, false, uint8(1), none, none)
+	f.Add(1, int(fourCCBGRA), 16, 9, 64, 576, 0, 0, true, false, 64, 64, false, uint8(1), none, none)
+	f.Add(1, int(fourCCBGRA), 16, 9, 64, 576, avRotationNotFinite, 0, true, true, 64, 64, false, uint8(1), avRotationNotFinite, avRotationNotFinite)
+	f.Add(1, int(fourCCBGRA), 9, 16, 36, 576, 0, 0, true, true, 64, 64, true, uint8(2), 0, 45)
+	f.Add(0, 0, 0, 0, 0, 0, 0, 0, false, false, 64, 64, false, uint8(1), none, none)
+	f.Fuzz(func(t *testing.T, taken, format, width, height, stride, size, rotation, lock int, handed, mapped bool, boxW, boxH int, upright bool, orientation uint8, horizon, relative int) {
 		// The bridge reports CoreVideo's data size, which the buffer holds.
 		// ntmediabox gives a box of 1 to 4096 a side.
 		if size > 1<<20 || boxW < 1 || boxH < 1 || boxW > ntmediabox.MaxFrameSide || boxH > ntmediabox.MaxFrameSide {
@@ -432,14 +433,20 @@ func FuzzAVFrame(f *testing.F) {
 		var raw [avLayoutSlots]int
 		raw[avSlotTaken], raw[avSlotFormat], raw[avSlotWidth], raw[avSlotHeight] = taken, format, width, height
 		raw[avSlotStride], raw[avSlotSize], raw[avSlotRotation], raw[avSlotLock] = stride, size, rotation, lock
+		raw[avSlotInterface], raw[avSlotHorizonAngle], raw[avSlotInterfaceAngle] = int(orientation%6)-1, horizon, relative
 		l, ok := avLayoutOf(raw, handed, mapped)
 		if !ok {
 			return
 		}
+		position := Position(orientation / 6 % 4)
+		probe := &avFrames{upright: upright, position: position}
+		if turns, _, _ := probe.quarterTurns(l); turns < 0 || turns > 3 {
+			t.Fatalf("%+v: %d quarter turns", l, turns)
+		}
 		buf := make([]byte, max(size, 0))
-		fr := &avFrames{width: 1280, height: 720, upright: upright, position: Position(orientation % 4)}
+		fr := &avFrames{width: 1280, height: 720, upright: upright, position: position}
 		r := &reader{t: t, buf: buf}
-		pix, w, h, err := fr.frame(l, r.read, func() interfaceOrientation { return interfaceOrientation(int(orientation%6) - 1) }, boxW, boxH)
+		pix, w, h, err := fr.frame(l, r.read, boxW, boxH)
 		switch {
 		case (l.lock != 0 || l.unmapped) && err == nil:
 			t.Fatalf("%+v: accepted a buffer that is not locked or has no address", l)
@@ -462,6 +469,7 @@ func TestAVLayoutOfTheBridgesNumbers(t *testing.T) {
 		var raw [avLayoutSlots]int
 		raw[avSlotTaken], raw[avSlotFormat], raw[avSlotWidth], raw[avSlotHeight] = taken, format, width, height
 		raw[avSlotStride], raw[avSlotSize], raw[avSlotRotation], raw[avSlotLock] = stride, size, rotation, lock
+		raw[avSlotHorizonAngle], raw[avSlotInterfaceAngle] = avAngleNone, avAngleNone
 		return raw
 	}
 	if l, ok := avLayoutOf([avLayoutSlots]int{}, false, false); ok {
@@ -496,22 +504,26 @@ func TestAVLayoutOfTheBridgesNumbers(t *testing.T) {
 }
 
 // Capture.swift names the layout's places in the order Go reads them, and
-// the same stand-in for an angle that is not a finite number.
+// the same stand-ins for an angle that is not a finite number and for one
+// not read.
 func TestAVLayoutSlotsMatchTheBridge(t *testing.T) {
 	src, err := os.ReadFile("internal/avfoundation/Capture.swift")
 	if err != nil {
 		t.Fatal(err)
 	}
-	cases := regexp.MustCompile(`enum LayoutSlot: Int, CaseIterable \{\s*case ([a-z, ]+)\n`).FindSubmatch(src)
+	cases := regexp.MustCompile(`enum LayoutSlot: Int, CaseIterable \{\s*case ([A-Za-z, ]+)\n`).FindSubmatch(src)
 	if cases == nil {
 		t.Fatal("Capture.swift has no LayoutSlot cases")
 	}
 	got := strings.Split(string(cases[1]), ", ")
-	want := []string{"taken", "format", "width", "height", "stride", "size", "rotation", "lock"}
+	want := []string{"taken", "format", "width", "height", "stride", "size", "rotation", "lock", "interface", "horizonAngle", "interfaceAngle"}
 	if len(want) != avLayoutSlots || strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("Capture.swift's slots %v, Go's %d in the order %v", got, avLayoutSlots, want)
 	}
 	if !strings.Contains(string(src), "private let rotationNotFinite = Int(Int32.min)") || avRotationNotFinite != math.MinInt32 {
 		t.Fatal("Capture.swift and Go disagree on the stand-in for an angle that is not a finite number")
+	}
+	if !strings.Contains(string(src), "private let angleNone = Int(Int32.min) + 1") || avAngleNone != math.MinInt32+1 {
+		t.Fatal("Capture.swift and Go disagree on the stand-in for an angle not read")
 	}
 }

@@ -13,7 +13,7 @@ int32_t ntcam_start(void *cam, int32_t width, int32_t height);
 void ntcam_stop(void *cam);
 void ntcam_destroy(void *cam);
 int32_t ntcam_running(void *cam);
-void *ntcam_take_buffer(void *cam, const void **pixels, intptr_t *layout);
+void *ntcam_take_frame(void *cam, int32_t upright, const void **pixels, intptr_t *layout);
 void ntcam_return(void *buffer);
 int32_t ntcam_authorization(void);
 void ntcam_request_access(void);
@@ -58,6 +58,7 @@ func (c *avCamera) Start(format string, width, height int) error {
 		c.permissionDeadline = time.Time{}
 		c.frames.width, c.frames.height = width, height
 		c.frames.position = Position(C.ntcam_position(c.ptr))
+		c.frames.restart()
 		return nil
 	case 1:
 		if c.permissionDeadline.IsZero() {
@@ -76,6 +77,7 @@ func (c *avCamera) Release() error {
 	c.permissionDeadline = time.Time{}
 	C.ntcam_stop(c.ptr)
 	c.frames.sampler = avfoundation.Sampler{}
+	c.frames.restart()
 	return nil
 }
 
@@ -84,7 +86,11 @@ func (c *avCamera) Release() error {
 func (c *avCamera) Frame(boxW, boxH int) ([]byte, int, int, error) {
 	var data unsafe.Pointer
 	var raw [avLayoutSlots]C.intptr_t
-	sample := C.ntcam_take_buffer(c.ptr, &data, &raw[0])
+	upright := C.int32_t(0)
+	if c.frames.upright {
+		upright = 1
+	}
+	sample := C.ntcam_take_frame(c.ptr, upright, &data, &raw[0])
 	if sample != nil {
 		defer C.ntcam_return(sample)
 	}
@@ -96,7 +102,7 @@ func (c *avCamera) Frame(boxW, boxH int) ([]byte, int, int, error) {
 	if !ok {
 		return nil, 0, 0, c.alive()
 	}
-	return c.frames.frame(l, func(n int) []byte { return unsafe.Slice((*byte)(data), n) }, currentInterfaceOrientation, boxW, boxH)
+	return c.frames.frame(l, func(n int) []byte { return unsafe.Slice((*byte)(data), n) }, boxW, boxH)
 }
 
 // alive reports a capture session that has stopped by itself, as after a
@@ -140,9 +146,10 @@ func (avAuthorizer) request()           { C.ntcam_request_access() }
 func avAuthorizationRaw() int { return int(C.ntcam_authorization()) }
 
 // currentInterfaceOrientation is the app's interface orientation as last
-// read on the main queue: interfacePending in an app until the main queue
-// has answered since the session started, and interfaceUnknown outside an
-// app or without a window scene.
+// read on the main queue by the process-wide reader the device checks use:
+// interfacePending until the main queue first answers, and interfaceUnknown
+// outside an app or without a window scene. Frames get theirs with each
+// buffer instead.
 func currentInterfaceOrientation() interfaceOrientation {
 	return interfaceOrientation(C.ntcam_interface_orientation())
 }
