@@ -135,15 +135,23 @@ type SessionOptions struct {
 	// argument does. An empty point uses capture size, or with Upright a
 	// square whose side is the capture size's longer side, so a turned
 	// frame arrives whole. Pass a square to bound the longer side of an
-	// upright frame whichever way it is turned.
+	// upright frame whichever way it is turned. The default box can shrink
+	// a frame on iOS and iPadOS: a camera's buffers larger than its mode's
+	// are scaled down to fit, and without Upright so is a buffer with its
+	// sides swapped, to the mode's shape. Pass a square as large as the
+	// frames you want to keep them whole.
 	Output image.Point
 	// Upright turns each frame on iOS and iPadOS so that it is upright for
 	// the app's interface orientation at the moment the frame was taken. A
 	// front or back camera's frame is then portrait in a portrait interface
 	// and landscape in a landscape one, and its size changes when the
-	// interface turns. An external camera's frames are left as the camera
-	// gives them. Other platforms deliver frames as the camera gives them,
-	// which for a desktop camera is upright. Upright does not mirror.
+	// interface turns. A camera that delivers its buffers with their sides
+	// swapped has them turned the same way, so its frames have the other
+	// shape; they are upright only if such a buffer is in the sensor's own
+	// orientation, which no device has yet confirmed. An external camera's
+	// frames are left as the camera gives them. Other platforms deliver
+	// frames as the camera gives them, which for a desktop camera is
+	// upright. Upright does not mirror.
 	Upright bool
 	// Mirror flips every frame left to right, after Upright turns it, as a
 	// mirror shows a face. Set it for a camera whose Device.Position is
