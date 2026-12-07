@@ -3,15 +3,17 @@ package avfoundation
 
 import "errors"
 
-// RGBA samples a validated camera buffer into a box, preserving the aspect ratio.
+// RGBA samples a camera buffer into a box, preserving the aspect ratio.
 func RGBA(src []byte, width, height, stride, boxW, boxH int) ([]byte, int, int, error) {
 	return Turned(src, width, height, stride, boxW, boxH, 0)
 }
 
-// Turned samples a validated camera buffer turned clockwise by the given
-// number of quarter turns, then fits the turned picture into the box,
-// preserving its aspect ratio and never enlarging it. One or three turns
-// swap the picture's width and height. The pixels are newly allocated.
+// Turned samples a camera buffer turned clockwise by the given number of
+// quarter turns, then fits the turned picture into the box, preserving its
+// aspect ratio and never enlarging it. One or three turns swap the
+// picture's width and height. The pixels are newly allocated. A src that
+// does not hold the picture its size and stride describe (see Check) is an
+// error; nothing past len(src) is read.
 func Turned(src []byte, width, height, stride, boxW, boxH, turns int) ([]byte, int, int, error) {
 	return new(Sampler).Turned(src, width, height, stride, boxW, boxH, turns)
 }
@@ -30,6 +32,11 @@ func (s *Sampler) Turned(src []byte, width, height, stride, boxW, boxH, turns in
 	if turns < 0 {
 		return nil, 0, 0, errors.New("invalid turn")
 	}
+	if err := Check(len(src), width, height, stride); err != nil {
+		return nil, 0, 0, err
+	}
+	// Read only the bytes the layout covers, whatever lies past them.
+	src = src[:len(src):len(src)]
 	turns %= 4
 	pw, ph := width, height
 	if turns%2 == 1 {
@@ -81,6 +88,24 @@ func (s *Sampler) Turned(src []byte, width, height, stride, boxW, boxH, turns in
 		}
 	}
 	return pix, w, h, nil
+}
+
+// Check reports whether n bytes hold a packed BGRA picture of width by
+// height pixels whose rows start stride bytes apart: four bytes a pixel,
+// rows no shorter than their pixels, and every row's pixels inside the n
+// bytes. The last row needs no padding. Its arithmetic cannot overflow.
+func Check(n, width, height, stride int) error {
+	if width < 1 || height < 1 {
+		return errors.New("invalid picture size")
+	}
+	if width > n/4 || stride < 4*width {
+		return errors.New("rows shorter than their pixels")
+	}
+	// (height-1)*stride + 4*width <= n, without overflow.
+	if height-1 > (n-4*width)/stride {
+		return errors.New("buffer shorter than its rows")
+	}
+	return nil
 }
 
 // grow returns buf with length n, reusing its memory when it is big enough.

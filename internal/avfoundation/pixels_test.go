@@ -135,6 +135,54 @@ func TestSamplerReusesItsMemory(t *testing.T) {
 	}
 }
 
+// A buffer that does not hold the rows its size and stride describe, or a
+// size or stride that cannot be a picture, is an error, never a read past
+// the buffer or a panic, whichever way the picture is turned.
+func TestSamplerRejectsBuffersItCannotRead(t *testing.T) {
+	src, stride := pattern(8, 4, 4) // 4 rows of 36 bytes
+	huge := int(^uint(0) >> 1)
+	for _, c := range []struct {
+		name                         string
+		src                          []byte
+		width, height, stride, boxes int
+	}{
+		{"one byte short", src[:len(src)-stride+8*4-1], 8, 4, stride, 0},
+		{"a row short", src[:len(src)-stride], 8, 4, stride, 0},
+		{"empty", nil, 8, 4, stride, 0},
+		{"taller than the buffer", src, 8, 5, stride, 0},
+		{"wider than its rows", src, 10, 4, stride, 0},
+		{"stride below the width", src, 8, 4, 8*4 - 1, 0},
+		{"zero stride", src, 8, 4, 0, 0},
+		{"negative stride", src, 8, 4, -stride, 0},
+		{"zero width", src, 0, 4, stride, 0},
+		{"zero height", src, 8, 0, stride, 0},
+		{"negative width", src, -8, 4, stride, 0},
+		{"negative height", src, 8, -4, stride, 0},
+		{"width that overflows a row", src, huge/2 + 1, 4, stride, 0},
+		{"stride that overflows the rows", src, 8, 4, huge/3 + 1, 0},
+		{"height that overflows the rows", src, 8, huge/stride + 2, stride, 0},
+	} {
+		for turns := range 4 {
+			var s Sampler
+			pix, w, h, err := func() (pix []byte, w, h int, err error) {
+				defer func() {
+					if r := recover(); r != nil {
+						t.Errorf("%s, %d turns: panicked: %v", c.name, turns, r)
+					}
+				}()
+				return s.Turned(c.src, c.width, c.height, c.stride, 64, 64, turns)
+			}()
+			if err == nil {
+				t.Errorf("%s, %d turns: accepted, giving %dx%d (%d bytes)", c.name, turns, w, h, len(pix))
+			}
+		}
+	}
+	// The last row needs only its pixels, not its padding.
+	if _, _, _, err := Turned(src[:len(src)-4], 8, 4, stride, 8, 4, 0); err != nil {
+		t.Fatalf("a buffer without the last row's padding: %v", err)
+	}
+}
+
 func BenchmarkTurned(b *testing.B) {
 	src, stride := pattern(1920, 1080, 64)
 	for turns := range 2 {
