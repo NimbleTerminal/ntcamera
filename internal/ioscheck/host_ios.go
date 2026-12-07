@@ -5,7 +5,7 @@ package ioscheck
 
 /*
 #cgo CFLAGS: -fobjc-arc
-#cgo LDFLAGS: -framework UIKit -framework AVFoundation -framework Foundation
+#cgo LDFLAGS: -framework UIKit -framework AVFoundation -framework CoreMedia -framework CoreVideo -framework Foundation
 #include <stdlib.h>
 void runCameraCheck(void);
 void displayCameraCheck(const char *);

@@ -102,6 +102,67 @@ func TestIOSLiveCapture(t *testing.T) {
 	checkIOSCapture(t, ctx, nil, nil)
 }
 
+// Capture from the front camera in its mode nearest 1280x720, into a box
+// so large that each frame comes at the size AVFoundation delivered its
+// buffer, and log that size beside the mode's: a camera may deliver
+// another. A buffer ntcamera cannot read fails the session with an error
+// that says why, in numbers. Set NTCAMERA_TEST_CAMERA=1 as for
+// TestIOSLiveCapture.
+func TestIOSFrontCapture(t *testing.T) {
+	if os.Getenv("NTCAMERA_TEST_CAMERA") != "1" {
+		t.Skip("requires a physical camera and user consent")
+	}
+	devices, err := ListDevices()
+	if err != nil {
+		t.Fatal(err)
+	}
+	front, ok := FindDevice(devices, PositionFront)
+	if !ok {
+		t.Skip("no front camera")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	ranges, err := ListModes(ctx, WorkerConfig{}, front.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mode, ok := ChooseMode(front.ID, ranges, image.Pt(1280, 720))
+	if !ok {
+		t.Fatal("no supported front camera modes")
+	}
+	sizes := make(chan image.Point, 1)
+	failures := make(chan error, 1)
+	s, err := StartSession(WorkerConfig{}, mode, image.Pt(ntmediabox.MaxFrameSide, ntmediabox.MaxFrameSide), func(status ntmediabox.Status) {
+		if err := StatusError(status); err != nil {
+			select {
+			case failures <- err:
+			default:
+			}
+		}
+	}, func(frame ntmediabox.Frame) {
+		if frame.Image != nil {
+			select {
+			case sizes <- frame.Image.Bounds().Size():
+			default:
+			}
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for i := range 3 {
+		select {
+		case size := <-sizes:
+			t.Logf("front camera %q in mode %dx%d: frame %d is %dx%d", front.Name, mode.Width, mode.Height, i, size.X, size.Y)
+		case err := <-failures:
+			t.Fatalf("front camera %q in mode %dx%d: %v", front.Name, mode.Width, mode.Height, err)
+		case <-ctx.Done():
+			t.Fatalf("front camera %q in mode %dx%d: %v", front.Name, mode.Width, mode.Height, ctx.Err())
+		}
+	}
+}
+
 func checkIOSCapture(t *testing.T, ctx context.Context, beforePause, afterPause func()) {
 	t.Helper()
 	ranges, err := ListModes(ctx, WorkerConfig{}, "default")
@@ -142,8 +203,13 @@ func checkIOSCapture(t *testing.T, ctx context.Context, beforePause, afterPause 
 		t.Helper()
 		select {
 		case frame := <-frames:
-			if frame.Image == nil || frame.Image.Bounds().Size() != image.Pt(mode.Width, mode.Height) {
-				t.Fatal("unexpected camera frame dimensions")
+			if frame.Image == nil || frame.Image.Bounds().Empty() {
+				t.Fatal("an empty camera frame")
+			}
+			// A camera may deliver another size than its mode's; the
+			// frame is that size fitted into the mode-sized box.
+			if size := frame.Image.Bounds().Size(); size != image.Pt(mode.Width, mode.Height) {
+				t.Logf("a %dx%d frame for the %dx%d mode", size.X, size.Y, mode.Width, mode.Height)
 			}
 			return frame
 		case err := <-failures:

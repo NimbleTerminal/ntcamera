@@ -138,13 +138,64 @@ int cameraCheckInterruptions(void) {
     return count;
 }
 
+// A CoreVideo pixel format as its four characters, or in hexadecimal when
+// they are not all printable.
+static NSString *fourCharacters(FourCharCode code) {
+    char c[5] = {(char)(code >> 24), (char)(code >> 16), (char)(code >> 8), (char)code, 0};
+    for (int i = 0; i < 4; i++) {
+        if (c[i] < ' ' || c[i] > '~') {
+            return [NSString stringWithFormat:@"0x%08x", (unsigned)code];
+        }
+    }
+    return [NSString stringWithFormat:@"'%s'", c];
+}
+
+// Logs what the started session's video output was set up to deliver
+// against its camera's active format, in numbers: the format's size and
+// pixel format, the width and height the output says it delivers (its
+// videoSettings report them), and on iOS 26 and later the format's dynamic
+// aspect ratios and the camera's dynamic dimensions, which set the size of
+// the buffers when the format has any. With the connection's rotation,
+// these tell a buffer of another size from one the connection turned.
+static void recordOutput(AVCaptureSession *session, AVCaptureVideoDataOutput *output) {
+    AVCaptureDevice *device = nil;
+    for (AVCaptureInput *input in session.inputs) {
+        if ([input isKindOfClass:AVCaptureDeviceInput.class]) {
+            device = ((AVCaptureDeviceInput *)input).device;
+        }
+    }
+    if (!device || !output) {
+        return;
+    }
+    CMFormatDescriptionRef format = device.activeFormat.formatDescription;
+    CMVideoDimensions size = CMVideoFormatDescriptionGetDimensions(format);
+    NSDictionary *settings = output.videoSettings;
+    NSNumber *width = settings[(__bridge NSString *)kCVPixelBufferWidthKey];
+    NSNumber *height = settings[(__bridge NSString *)kCVPixelBufferHeightKey];
+    NSNumber *pixels = settings[(__bridge NSString *)kCVPixelBufferPixelFormatTypeKey];
+    NSString *dynamic = @"no dynamic aspect ratios before iOS 26";
+    if (@available(iOS 26.0, *)) {
+        CMVideoDimensions d = device.dynamicDimensions;
+        dynamic = [NSString stringWithFormat:@"%lu dynamic aspect ratios, dynamic dimensions %dx%d",
+                   (unsigned long)device.activeFormat.supportedDynamicAspectRatios.count, d.width, d.height];
+    }
+    NSString *text = [NSString stringWithFormat:@"video output: format %dx%d in %@, output settings %ldx%ld in %@, %@, Center Stage enabled %d and active %d",
+                      size.width, size.height, fourCharacters(CMFormatDescriptionGetMediaSubType(format)),
+                      (long)width.integerValue, (long)height.integerValue, fourCharacters((FourCharCode)pixels.unsignedIntValue),
+                      dynamic, AVCaptureDevice.isCenterStageEnabled, device.isCenterStageActive];
+    cameraCheckSessionEvent((char *)text.UTF8String);
+}
+
 static void recordConnection(AVCaptureSession *session) {
     AVCaptureConnection *connection = nil;
+    AVCaptureVideoDataOutput *videoOutput = nil;
     for (AVCaptureOutput *output in session.outputs) {
         if ([output isKindOfClass:AVCaptureVideoDataOutput.class]) {
+            videoOutput = (AVCaptureVideoDataOutput *)output;
             connection = [output connectionWithMediaType:AVMediaTypeVideo];
         }
     }
+    recordOutput(session, videoOutput);
     int mirrored = -1, adjusts = -1, rotation = -1;
     if (connection) {
         mirrored = connection.isVideoMirrored;
