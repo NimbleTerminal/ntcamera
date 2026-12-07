@@ -8,6 +8,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -303,14 +304,20 @@ func TestAVFramesNameWhatIsWrong(t *testing.T) {
 
 // avScript is a stand-in for the AVFoundation backend: each frame hands
 // over the next buffer of its script through the backend's own avFrames,
-// and the last one again once the script is done.
+// and the last one again once the script is done. With holdLast, it has no
+// buffer in place of the last one until the test calls releaseLast, so
+// what that buffer does cannot overtake the frames before it.
 type avScript struct {
-	frames  avFrames
-	buffers [][]byte
-	layouts []avLayout
-	next    int
-	running bool
+	frames   avFrames
+	buffers  [][]byte
+	layouts  []avLayout
+	next     int
+	running  bool
+	holdLast bool
+	released atomic.Bool
 }
+
+func (c *avScript) releaseLast() { c.released.Store(true) }
 
 func (c *avScript) Start(format string, width, height int) error {
 	c.frames.width, c.frames.height = width, height
@@ -329,6 +336,9 @@ func (c *avScript) Frame(boxW, boxH int) ([]byte, int, int, error) {
 		return nil, 0, 0, errors.New("Frame called while stopped")
 	}
 	i := min(c.next, len(c.layouts)-1)
+	if c.holdLast && i == len(c.layouts)-1 && !c.released.Load() {
+		return nil, 0, 0, nil
+	}
 	c.next++
 	buf := c.buffers[i]
 	return c.frames.frame(c.layouts[i], func(n int) []byte { return buf[:n:n] }, portrait, boxW, boxH)
@@ -341,9 +351,11 @@ func (c *avScript) add(buf []byte, l avLayout) {
 
 // The first buffers after a start may come at another size, or swap their
 // sides, before the size asked for: the session plays on and delivers each.
-// A buffer in a pixel format ntcamera cannot read fails it, saying why.
+// A buffer in a pixel format ntcamera cannot read fails it, saying why. The
+// unreadable buffer is held back until every frame before it has arrived,
+// so a slow test cannot see the failure first.
 func TestAVSizeChangesKeepTheSessionPlaying(t *testing.T) {
-	cam := new(avScript)
+	cam := &avScript{holdLast: true}
 	for i, size := range []image.Point{{20, 15}, {9, 16}, {16, 9}, {16, 9}} {
 		buf, l := bgraBuffer(size.X, size.Y, 8, byte(20+i))
 		cam.add(buf, l)
@@ -381,6 +393,7 @@ func TestAVSizeChangesKeepTheSessionPlaying(t *testing.T) {
 			t.Fatalf("frame %d came from buffer %d", i, tag-20)
 		}
 	}
+	cam.releaseLast()
 	for {
 		s := receive(t, statuses)
 		if s.State == ntmediabox.Failed {
