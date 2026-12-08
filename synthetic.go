@@ -112,11 +112,17 @@ func (c *SyntheticCamera) EndInterruption() {
 // ntmediabox.MaxErrBytes bytes at a character boundary. Failure's text is
 // that text. A nil err, or one whose text is empty, fails as an iOS camera
 // that stops by itself does, matching ErrDeviceUnavailable.
-// Reconfigure starts the camera again. The failure comes while the session
-// plays, interrupted or not. Set while the session is paused or stopped, it
-// fails the next start, by Play or Reconfigure, before the session reads
-// Playing, as a camera that cannot start does. A second Fail before then
-// replaces the first.
+// Reconfigure starts the camera again.
+//
+// The failure is taken the next time the camera runs. While it plays,
+// interrupted or not, the next tick takes it. While it is off, its next
+// start does, before the session reads Playing, as a camera that cannot
+// start fails. The camera starts on Play after Pause; on Play after Stop
+// and a Reconfigure; and on Reconfigure of a session the program has not
+// paused or stopped, as after a failure. Reconfigure of a paused or
+// stopped session loads the mode paused without starting the camera, so
+// the failure waits for the Play after it. A second Fail before the
+// failure is taken replaces the first.
 func (c *SyntheticCamera) Fail(err error) {
 	if c == nil {
 		return

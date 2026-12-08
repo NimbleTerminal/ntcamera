@@ -22,17 +22,19 @@ import (
 // error.
 //
 // Frames carry no capture time, so a frame from before a Pause can come
-// back after Play. A frame that reaches the session before Play returns
-// is never returned after it. But one the backend took before it handled
-// the Pause, whether before Pause was called or after it returned, and
-// that reaches the session only after Play has returned, is returned as
-// new, and the frame callback receives it too. How old it can be depends
-// on how far the session's reading lags: the backend sends one frame at a
-// time and handles the Pause only once the frame it is sending has been
-// read, so a frame callback that takes 150 ms holds back a frame taken
-// before the Pause that long, and a Play within that time gets it. In the
-// same way, the frame taken just before an interruption began can be
-// returned after Interruption already reports the interruption.
+// back after Play. After a Pause, no frame that reached the session
+// before the Play that follows was called is returned: a frame unread
+// when Pause returns is let go, and one that arrives after is not kept.
+// But one the backend took before it handled the Pause, whether before
+// Pause was called or after it returned, and that reaches the session
+// only once Play has sent its command, is returned as new, and the frame
+// callback receives it too. How old it can be depends on how far the
+// session's reading lags: the backend sends one frame at a time and
+// handles the Pause only once the frame it is sending has been read, so a
+// frame callback that takes 150 ms holds back a frame taken before the
+// Pause that long, and a Play within that time gets it. In the same way,
+// the frame taken just before an interruption began can be returned after
+// Interruption already reports the interruption.
 //
 // It reuses dst's pixel memory only when dst looks as image.NewRGBA makes
 // a picture: bounds that start at the origin, and packed rows that cover
