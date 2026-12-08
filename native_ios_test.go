@@ -436,11 +436,14 @@ func TestIOSWithoutCamera(t *testing.T) {
 	}
 }
 
-// The synthetic camera runs inside an app as it does anywhere. Its name
-// alone does not give it to StartSession, which looks for a camera by that
-// ID, finds none and fails without asking for permission.
+// The synthetic camera runs inside an app as it does anywhere, and is
+// interrupted and fails on request as it does anywhere. Its name alone
+// does not give it to StartSession, which looks for a camera by that ID,
+// finds none and fails without asking for permission.
 func TestIOSSyntheticSession(t *testing.T) {
 	checkSyntheticSession(t)
+	checkSyntheticInterruption(t)
+	checkSyntheticFailure(t)
 	before, _ := CameraPermission()
 	failures := make(chan error, 1)
 	s, err := StartSession(WorkerConfig{}, Mode{Device: SyntheticDevice, Format: "BGRA", Width: 640, Height: 480}, image.Point{}, func(status ntmediabox.Status) {

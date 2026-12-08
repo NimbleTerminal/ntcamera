@@ -190,15 +190,16 @@ tasks:
       - go test -mod=readonly -run '^$' -fuzz '^FuzzCaptureRange$' -fuzztime '{{.FUZZTIME}}' ./internal/v4l2
 
   test-wasm:
-    desc: Run browser tests with Go's Node WASM runner
+    desc: Run browser tests, and the session tests with the synthetic camera, with Go's Node WASM runner
     env:
       GOOS: js
       GOARCH: wasm
     cmds:
       # Go's runner copies the whole environment into the WASM program, which
       # has room for about 8 KB of it. A CI job's environment can be larger,
-      # so the tests run with PATH alone.
-      - go test -mod=readonly -exec="env -i 'PATH=$PATH' $(go env GOROOT)/lib/wasm/go_js_wasm_exec" ./browser
+      # so the tests run with PATH alone. The root package's tests run there
+      # too, since a program in a browser can run the synthetic camera.
+      - go test -mod=readonly -exec="env -i 'PATH=$PATH' $(go env GOROOT)/lib/wasm/go_js_wasm_exec" ./browser .
 
   ci:
     desc: Check formatting, vet, native and browser tests, and portable builds

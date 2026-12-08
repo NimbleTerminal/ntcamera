@@ -129,6 +129,9 @@ type Session struct {
 	// signals is what a backend in this process reports beside the media
 	// protocol, such as an interruption.
 	signals *backendSignals
+
+	// synthetic is the synthetic camera behind a synthetic session.
+	synthetic *SyntheticCamera
 }
 
 // StartSession selects an exact acquisition mode and bounds the very first output

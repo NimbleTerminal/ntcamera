@@ -2,8 +2,10 @@ package ntcamera
 
 import (
 	"errors"
+	"fmt"
 	"image"
 	"net"
+	"sync/atomic"
 
 	"nimbleterminal.dev/ntcamera/internal/avfoundation"
 	"nimbleterminal.dev/ntmediabox"
@@ -30,16 +32,73 @@ const SyntheticDevice = "ntcamera-synthetic"
 // camera session's: Playing once started, Paused after Pause, Idle after
 // Stop, frames at most 30 a second tagged with the generation. Output,
 // Mirror and MaxFrameRate apply as for a camera; Upright leaves the pattern
-// as drawn, as for an external camera.
+// as drawn, as for an external camera. It is never interrupted and never
+// fails by itself; the session's Synthetic camera does either on request.
 func StartSyntheticSession(mode Mode, opts SessionOptions, onStatus func(ntmediabox.Status), onFrame func(ntmediabox.Frame)) (*Session, error) {
 	if mode.Device != SyntheticDevice || mode.Format != "BGRA" {
 		return nil, errors.New("ntcamera: the synthetic camera's mode is SyntheticDevice in BGRA")
 	}
-	return startSession(startSynthetic, WorkerConfig{}, mode, opts, onStatus, onFrame)
+	cam := new(syntheticCamera)
+	start := func(_ WorkerConfig, mode Mode, opts captureOptions, onStatus func(ntmediabox.Status), onFrame func(ntmediabox.Frame)) (*ntmediabox.Client, error) {
+		return startInProcess(mode.Device, cam, opts, onStatus, onFrame), nil
+	}
+	s, err := startSession(start, WorkerConfig{}, mode, opts, onStatus, onFrame)
+	if err != nil {
+		return nil, err
+	}
+	s.synthetic = &SyntheticCamera{cam: cam}
+	return s, nil
 }
 
-func startSynthetic(_ WorkerConfig, mode Mode, opts captureOptions, onStatus func(ntmediabox.Status), onFrame func(ntmediabox.Frame)) (*ntmediabox.Client, error) {
-	return startInProcess(mode.Device, new(syntheticCamera), opts, onStatus, onFrame), nil
+// SyntheticCamera is the camera behind a session that StartSyntheticSession
+// started. Its calls make that session report what a camera's session
+// reports when the system interrupts the camera, when the interruption
+// ends, and when capture fails, through the same calls and statuses, so a
+// program can test how it handles each where there is no camera. Nothing
+// else interrupts or fails it. Its calls are safe from any goroutine, and
+// the session notices each within a thirtieth of a second, as it would a
+// camera's.
+type SyntheticCamera struct {
+	cam *syntheticCamera
+}
+
+// Synthetic returns the synthetic camera behind a session that
+// StartSyntheticSession started, and nil for any other session.
+func (s *Session) Synthetic() *SyntheticCamera { return s.synthetic }
+
+// Interrupt interrupts the camera for the given reason, as iOS interrupts
+// a camera, until EndInterruption. While the session plays it reads
+// Playing, delivers no frames, and Interruption returns the reason, which
+// reads InterruptedOther if it is not one of the named reasons; whenever
+// it is not playing, Interruption reads NotInterrupted, as for a camera.
+// The interruption lasts through Pause, Play, Stop and Reconfigure, as
+// the system's does while its cause lasts. Interrupt(NotInterrupted) is
+// EndInterruption.
+func (c *SyntheticCamera) Interrupt(why Interruption) {
+	if why < NotInterrupted || why > InterruptedOther {
+		why = InterruptedOther
+	}
+	c.cam.interrupted.Store(int32(why))
+}
+
+// EndInterruption ends an interruption: frames return by themselves,
+// without Play, and Interruption reads NotInterrupted.
+func (c *SyntheticCamera) EndInterruption() { c.cam.interrupted.Store(int32(NotInterrupted)) }
+
+// Fail makes capture fail with err, as a camera fails that stops by itself:
+// the camera turns off, the session reports Failed with err's text in its
+// status and Failure, and StatusError and Failure match
+// ErrPermissionDenied, ErrPermissionTimeout and ErrDeviceUnavailable as
+// for a worker's error, by the text err begins with. A nil err fails as an
+// iOS camera that stops by itself does, matching ErrDeviceUnavailable.
+// Reconfigure starts the camera again. The failure comes while the session
+// plays, interrupted or not; a session that is not playing fails when it
+// next plays. A second Fail before then replaces the first.
+func (c *SyntheticCamera) Fail(err error) {
+	if err == nil {
+		err = fmt.Errorf("%w: the capture session stopped", ErrDeviceUnavailable)
+	}
+	c.cam.fault.Store(&err)
 }
 
 // startInProcess serves cam in the host's process over an in-memory
@@ -57,7 +116,7 @@ func startInProcess(device string, cam capture, opts captureOptions, onStatus fu
 }
 
 // syntheticCamera draws the synthetic camera's frames. Serve calls it from
-// one goroutine.
+// one goroutine; SyntheticCamera sets interrupted and fault from any.
 type syntheticCamera struct {
 	width, height int
 	// still is the pattern's unmoving part at capture size, in BGRA as a
@@ -67,6 +126,27 @@ type syntheticCamera struct {
 	frames  uint64 // frames delivered, which the counter shows
 	// delivered says a frame has come since the camera started.
 	delivered bool
+
+	// interrupted is the Interruption the program set, or NotInterrupted.
+	interrupted atomic.Int32
+	// fault is a failure the program set, which the next frame or
+	// liveness check takes while the camera plays.
+	fault atomic.Pointer[error]
+}
+
+// interruption reports what the program set. Serve asks it only while the
+// camera plays.
+func (c *syntheticCamera) interruption() Interruption {
+	return Interruption(c.interrupted.Load())
+}
+
+// alive takes a failure the program set. The decoder asks on ticks that
+// the rate cap skips, so a failure comes within a tick whatever the cap.
+func (c *syntheticCamera) alive() error {
+	if p := c.fault.Swap(nil); p != nil {
+		return *p
+	}
+	return nil
 }
 
 func (c *syntheticCamera) Start(format string, width, height int) error {
@@ -100,6 +180,13 @@ func (c *syntheticCamera) captureInfo() (CaptureInfo, bool) {
 func (c *syntheticCamera) Frame(boxW, boxH int) ([]byte, int, int, error) {
 	if c.still == nil {
 		return nil, 0, 0, errors.New("ntcamera: the synthetic camera is off")
+	}
+	if err := c.alive(); err != nil {
+		return nil, 0, 0, err
+	}
+	// An interrupted camera has no frame, as on iOS.
+	if c.interruption() != NotInterrupted {
+		return nil, 0, 0, nil
 	}
 	pix, w, h, err := c.sampler.Turned(c.still, c.width, c.height, 4*c.width, boxW, boxH, 0)
 	if err != nil {

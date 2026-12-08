@@ -201,7 +201,7 @@ if session.State() == ntmediabox.Playing {
 }
 ```
 
-It is a reading, not an event: an interruption shorter than the time between two polls can pass unseen, and the frames that stop and return are what a program waits on. AVFoundation gives the reason only in its interruption notice, so the capture code keeps the reason from that notice and asks the session itself whether it is still interrupted. When the session is interrupted before the notice arrives, it reads `InterruptedOther`. An interruption for audio cannot happen, since nothing captures audio, and a reason newer than iOS 27 reads `InterruptedOther`. Other platforms, and the synthetic camera, always read `NotInterrupted`.
+It is a reading, not an event: an interruption shorter than the time between two polls can pass unseen, and the frames that stop and return are what a program waits on. AVFoundation gives the reason only in its interruption notice, so the capture code keeps the reason from that notice and asks the session itself whether it is still interrupted. When the session is interrupted before the notice arrives, it reads `InterruptedOther`. An interruption for audio cannot happen, since nothing captures audio, and a reason newer than iOS 27 reads `InterruptedOther`. Other platforms always read `NotInterrupted`, and so does the synthetic camera unless the program interrupts it, to test this handling without a device (see [Interruptions and failures on request](#interruptions-and-failures-on-request)).
 
 By reading the code, a session started while iOS would interrupt it, as on an iPad beside another app, fails with `AVFoundation could not start the capture session` if AVFoundation reports it not running right after `startRunning`, rather than starting interrupted. That is not checked on a device. ntcamera does not turn on `AVCaptureSession.isMultitaskingCameraAccessEnabled`, so an iPad app beside another app loses the camera as described.
 
@@ -247,9 +247,32 @@ if useTestPattern { // the program's own switch: a flag, a build tag, a test
 
 - **Only by asking for it.** Nothing switches to the synthetic camera by itself. `ListDevices` never lists it, so `FindDevice` never returns it. `StartSession` given its name looks for a camera with that ID like any other, finds none and fails with `ErrDeviceUnavailable` without asking for permission. A program decides, in its own code, when to use it.
 - **Plainly not a camera.** Each frame shows seven color bars over the word SYNTHETIC, a black square that moves a step each frame, and along the bottom a strip of 16 cells that counts the frames delivered in binary, white for one.
-- **The same session.** It returns a `*Session` like any other. It reads `Playing` once started, `Paused` after `Pause`, `Idle` after `Stop`; it delivers frames at most 30 a second tagged with the generation; `Reconfigure` accepts any BGRA size up to 4096 a side; `Close` ends it. `Output`, `Mirror` and `MaxFrameRate` apply as for a camera, and `Upright` leaves the pattern as drawn, as for an external camera. It never asks for permission and never fails by itself, so a program's handling of a refusal or a missing camera is tested with the real `StartSession` in the Simulator.
+- **The same session.** It returns a `*Session` like any other. It reads `Playing` once started, `Paused` after `Pause`, `Idle` after `Stop`; it delivers frames at most 30 a second tagged with the generation; `Reconfigure` accepts any BGRA size up to 4096 a side; `Close` ends it. `Output`, `Mirror` and `MaxFrameRate` apply as for a camera, and `Upright` leaves the pattern as drawn, as for an external camera. It never asks for permission, and is never interrupted and never fails by itself; the program can make it do either (below). A program's handling of a refusal or a missing camera is tested with the real `StartSession` in the Simulator.
 
 Checked by `TestSyntheticSession` on a Mac and by `TestIOSSyntheticSession` inside Camera Check in the Simulator: start, frames showing the pattern with an advancing counter, pause with no frame after `Paused`, play, a new size, stop and close, and that `StartSession` given the name fails with `ErrDeviceUnavailable`.
+
+#### Interruptions and failures on request
+
+`session.Synthetic()` returns the synthetic camera behind a synthetic session (and `nil` for any other). Its calls make the session report what a camera's session reports when iOS interrupts the camera, when the interruption ends, and when capture fails, through the same calls and statuses, so a program's tests can drive its handling of each:
+
+```go
+cam := session.Synthetic()
+cam.Interrupt(ntcamera.InterruptedByAnotherApp)
+// Playing, no frames, session.Interruption() == InterruptedByAnotherApp
+cam.EndInterruption()
+// frames return by themselves; session.Interruption() == NotInterrupted
+cam.Fail(nil)
+// Failed; errors.Is(session.Failure(), ntcamera.ErrDeviceUnavailable)
+session.Reconfigure("BGRA", 1280, 720) // starts it again
+```
+
+| Call | What the session reports, as for a camera on iOS |
+| --- | --- |
+| `Interrupt(reason)` | `Playing`, with no frames; `Interruption()` reads the reason within a thirtieth of a second, or `InterruptedOther` for a reason with no name. The interruption lasts until `EndInterruption`, through `Pause`, `Play`, `Stop` and `Reconfigure`, as the system's lasts while its cause does; whenever the session is not `Playing`, `Interruption()` reads `NotInterrupted`. |
+| `EndInterruption()`, or `Interrupt(NotInterrupted)` | Frames return by themselves, without `Play`; `Interruption()` reads `NotInterrupted`. |
+| `Fail(err)` | `Failed`, with `err`'s text in the status and in `Failure()`; `StatusError` and `Failure` match `ErrPermissionDenied`, `ErrPermissionTimeout` and `ErrDeviceUnavailable` by the text `err` begins with, as for a worker's error. `Fail(nil)` fails as an iOS camera that stops by itself does: `ntcamera: camera unavailable: the capture session stopped`, matching `ErrDeviceUnavailable`. The camera is off and `Reconfigure` starts it again. It fails while playing, interrupted or not, within a thirtieth of a second whatever `MaxFrameRate` is; a session that is not playing fails when it next plays. |
+
+Its calls are safe from any goroutine. Checked by `TestSyntheticSessionInterruption` and `TestSyntheticSessionFailure` on a Mac, under Node as WebAssembly (`task test-wasm`), and inside Camera Check in the Simulator as part of `TestIOSSyntheticSession`.
 
 `task test-ios-simulator` checks all of this. It creates an iPad Simulator, installs Camera Check, runs the package tests inside it once with the camera permission not asked, denied and granted (set with `xcrun simctl privacy`), and once more to see `RequestPermission` give up on an unanswered prompt, then deletes the Simulator. It needs no device and no signing identity. Measured at commit `e4549fa` with Xcode 27.2 and the iOS 27.2 runtime (24B8117) on an iPad Pro 13-inch (M5) Simulator, ad hoc signed: every result in the table above, a failed session in 34 ms, `RequestPermission` giving up after 3.001 seconds on the unanswered prompt, the interface orientation read as portrait, the camera permission the same before and after `ListDevices` under each permission, and the synthetic camera's session path passing in 0.40 to 0.44 s under each permission, with `StartSession` given its name failing with `ErrDeviceUnavailable`.
 

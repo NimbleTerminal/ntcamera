@@ -93,8 +93,9 @@ type backendSignals struct {
 // State, it never waits for Pause, Play, Stop or Reconfigure under way on
 // another goroutine: it reads what the session last heard.
 //
-// Only iOS and iPadOS report interruptions. Elsewhere, and for the
-// synthetic camera, it is always NotInterrupted.
+// Only iOS and iPadOS report interruptions, and the synthetic camera when
+// the program interrupts it (SyntheticCamera.Interrupt). Elsewhere it is
+// always NotInterrupted.
 func (s *Session) Interruption() Interruption {
 	if s.signals == nil || s.State() != ntmediabox.Playing {
 		return NotInterrupted

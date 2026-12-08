@@ -1,6 +1,8 @@
 package ntcamera
 
 import (
+	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"runtime"
@@ -236,4 +238,224 @@ func syntheticCount(img *image.RGBA) uint64 {
 		}
 	}
 	return n
+}
+
+func TestSyntheticSessionInterruption(t *testing.T) { checkSyntheticInterruption(t) }
+
+func TestSyntheticSessionFailure(t *testing.T) { checkSyntheticFailure(t) }
+
+// syntheticFrames starts a synthetic session whose frames and statuses
+// the test can wait for.
+func syntheticFrames(t *testing.T, opts SessionOptions) (*Session, <-chan ntmediabox.Frame, <-chan ntmediabox.Status) {
+	t.Helper()
+	frames := make(chan ntmediabox.Frame, 8)
+	statuses := make(chan ntmediabox.Status, 64)
+	s, err := StartSyntheticSession(Mode{SyntheticDevice, "BGRA", 64, 48}, opts, func(st ntmediabox.Status) {
+		select {
+		case statuses <- st:
+		default:
+		}
+	}, func(f ntmediabox.Frame) {
+		select {
+		case frames <- f:
+		default:
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s, frames, statuses
+}
+
+// noFrames checks that no frame arrives for a fifth of a second, after
+// dropping those already received.
+func noFrames(t *testing.T, frames <-chan ntmediabox.Frame, why string) {
+	t.Helper()
+	for len(frames) > 0 {
+		<-frames
+	}
+	select {
+	case <-frames:
+		t.Fatalf("a frame %s", why)
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+// readsInterruption waits for the session to read want.
+func readsInterruption(t *testing.T, s *Session, want Interruption) {
+	t.Helper()
+	for deadline := time.Now().Add(3 * time.Second); s.Interruption() != want; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("interruption %v, want %v", s.Interruption(), want)
+		}
+	}
+}
+
+// checkSyntheticInterruption interrupts the synthetic camera and ends the
+// interruption, as the system does a camera's, and checks that the
+// session reports both as a camera's session does: Playing throughout,
+// no frames and the reason from Interruption while interrupted,
+// NotInterrupted whenever it is not playing, and frames back by themselves
+// when the interruption ends. It runs on any host and in the Simulator.
+func checkSyntheticInterruption(t *testing.T) {
+	t.Helper()
+	s, frames, statuses := syntheticFrames(t, SessionOptions{})
+	cam := s.Synthetic()
+	if cam == nil {
+		t.Fatal("a synthetic session has no synthetic camera")
+	}
+	waitFor(t, statuses, ntmediabox.Playing)
+	receive(t, frames)
+	cam.Interrupt(InterruptedByAnotherApp)
+	readsInterruption(t, s, InterruptedByAnotherApp)
+	noFrames(t, frames, "while interrupted")
+	if s.State() != ntmediabox.Playing || s.Failure() != nil {
+		t.Fatalf("interrupted: state %v, failure %v", s.State(), s.Failure())
+	}
+	before := syntheticCount(receiveAfter(t, frames, cam.EndInterruption).Image)
+	readsInterruption(t, s, NotInterrupted)
+	if after := syntheticCount(receive(t, frames).Image); after <= before {
+		t.Fatalf("frame counter %d then %d after the interruption", before, after)
+	}
+	// An interruption lasts until it ends, whatever the session does
+	// meanwhile; a session that is not playing reads NotInterrupted.
+	cam.Interrupt(InterruptedBySystemPressure)
+	readsInterruption(t, s, InterruptedBySystemPressure)
+	if err := s.Pause(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, statuses, ntmediabox.Paused)
+	if got := s.Interruption(); got != NotInterrupted {
+		t.Fatalf("paused: %v", got)
+	}
+	if err := s.Play(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, statuses, ntmediabox.Playing)
+	readsInterruption(t, s, InterruptedBySystemPressure)
+	noFrames(t, frames, "while interrupted after Play")
+	// A reason with no name reads InterruptedOther, as on a device, and
+	// Interrupt(NotInterrupted) ends it.
+	cam.Interrupt(Interruption(99))
+	readsInterruption(t, s, InterruptedOther)
+	receiveAfter(t, frames, func() { cam.Interrupt(NotInterrupted) })
+	readsInterruption(t, s, NotInterrupted)
+	if s.State() != ntmediabox.Playing || s.Failure() != nil {
+		t.Fatalf("after the interruption: state %v, failure %v", s.State(), s.Failure())
+	}
+}
+
+// receiveAfter drops the frames already received, calls do, and returns
+// the next frame.
+func receiveAfter(t *testing.T, frames <-chan ntmediabox.Frame, do func()) ntmediabox.Frame {
+	t.Helper()
+	for len(frames) > 0 {
+		<-frames
+	}
+	do()
+	return receive(t, frames)
+}
+
+// checkSyntheticFailure fails the synthetic camera, as a camera that stops
+// by itself fails, and checks that the session reports it as a camera's
+// session does: Failed with the error as its status and Failure, matched
+// by errors.Is for the reasons ntcamera names, no frames, until
+// Reconfigure starts it again. It runs on any host and in the Simulator.
+func checkSyntheticFailure(t *testing.T) {
+	t.Helper()
+	s, frames, statuses := syntheticFrames(t, SessionOptions{})
+	cam := s.Synthetic()
+	waitFor(t, statuses, ntmediabox.Playing)
+	receive(t, frames)
+	failed := func(want string) {
+		t.Helper()
+		var st ntmediabox.Status
+		for st = receive(t, statuses); st.State != ntmediabox.Failed; st = receive(t, statuses) {
+		}
+		if st.Err != want || StatusError(st).Error() != want {
+			t.Fatalf("status %+v, want the error %q", st, want)
+		}
+		if s.State() != ntmediabox.Failed || s.Failure() == nil || s.Failure().Error() != want {
+			t.Fatalf("state %v, failure %v", s.State(), s.Failure())
+		}
+		if got := s.Interruption(); got != NotInterrupted {
+			t.Fatalf("a failed session reads %v", got)
+		}
+		noFrames(t, frames, "after the failure")
+	}
+	restart := func() {
+		t.Helper()
+		if err := s.Reconfigure("BGRA", 64, 48); err != nil {
+			t.Fatal(err)
+		}
+		if st := settled(t, s, statuses); st.State != ntmediabox.Playing {
+			t.Fatalf("Reconfigure after a failure: %+v", st)
+		}
+		receive(t, frames)
+	}
+	// Fail(nil) fails as an iOS camera that stops by itself does.
+	cam.Fail(nil)
+	failed("ntcamera: camera unavailable: the capture session stopped")
+	if !errors.Is(s.Failure(), ErrDeviceUnavailable) {
+		t.Fatalf("Fail(nil): %v does not match ErrDeviceUnavailable", s.Failure())
+	}
+	restart()
+	// The program's own error, matched by errors.Is as a worker's is.
+	cam.Fail(fmt.Errorf("%w: unplugged", ErrDeviceUnavailable))
+	failed("ntcamera: camera unavailable: unplugged")
+	if !errors.Is(s.Failure(), ErrDeviceUnavailable) || errors.Is(s.Failure(), ErrPermissionDenied) {
+		t.Fatalf("failure %v", s.Failure())
+	}
+	restart()
+	cam.Fail(errors.New("the test's own fault"))
+	failed("the test's own fault")
+	restart()
+	// An interrupted camera can fail, as on a device.
+	cam.Interrupt(InterruptedInBackground)
+	readsInterruption(t, s, InterruptedInBackground)
+	cam.Fail(nil)
+	failed("ntcamera: camera unavailable: the capture session stopped")
+	cam.EndInterruption()
+	restart()
+	// A paused camera fails when it next plays.
+	if err := s.Pause(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, statuses, ntmediabox.Paused)
+	cam.Fail(nil)
+	select {
+	case st := <-statuses:
+		if st.State == ntmediabox.Failed {
+			t.Fatalf("a paused camera failed: %+v", st)
+		}
+	case <-time.After(200 * time.Millisecond):
+	}
+	if err := s.Play(); err != nil {
+		t.Fatal(err)
+	}
+	failed("ntcamera: camera unavailable: the capture session stopped")
+}
+
+// A failure is noticed within a tick when a frame-rate cap skips the
+// tick, as for a camera on iOS.
+func TestSyntheticFailureUnderARateCap(t *testing.T) {
+	s, frames, statuses := syntheticFrames(t, SessionOptions{MaxFrameRate: minFrameRate})
+	waitFor(t, statuses, ntmediabox.Playing)
+	receive(t, frames)
+	start := time.Now()
+	s.Synthetic().Fail(nil)
+	for st := receive(t, statuses); st.State != ntmediabox.Failed; st = receive(t, statuses) {
+	}
+	if waited := time.Since(start); waited > time.Second {
+		t.Fatalf("failure noticed after %v", waited)
+	}
+}
+
+// Only a synthetic session has a synthetic camera.
+func TestOnlyASyntheticSessionHasASyntheticCamera(t *testing.T) {
+	s, _ := pipeSession(t, new(testCapture), Mode{"video0", "YUYV", 640, 480})
+	if s.Synthetic() != nil {
+		t.Fatal("a camera session has a synthetic camera")
+	}
 }

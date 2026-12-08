@@ -7,7 +7,7 @@ weight: 70
 
 A `Session` controls one native camera for its lifetime. To use a different camera, close the session and start another.
 
-To test a program's session code where there is no camera, `StartSyntheticSession` starts a session on a test pattern drawn in the program, on any platform. It is used only when a program asks for it. See [A synthetic camera for testing](../ios/#a-synthetic-camera-for-testing).
+To test a program's session code where there is no camera, `StartSyntheticSession` starts a session on a test pattern drawn in the program, on any platform, WebAssembly included. It is used only when a program asks for it. `session.Synthetic()` can then interrupt it, end the interruption and fail it, so the program's handling of each is tested too. See [A synthetic camera for testing](../ios/#a-synthetic-camera-for-testing).
 
 ## Controls
 
