@@ -58,7 +58,9 @@ func StartSyntheticSession(mode Mode, opts SessionOptions, onStatus func(ntmedia
 // else interrupts or fails it. Its calls are safe from any goroutine. As
 // for a camera, the session reads an interruption, or its end, within a
 // tick of the backend, a thirtieth of a second, and a failure within two:
-// the backend notices it on one tick and reports it on the next.
+// the backend notices it on one tick and reports it on the next. On a nil
+// SyntheticCamera, which Synthetic returns for a session on a camera, its
+// calls do nothing.
 type SyntheticCamera struct {
 	cam *syntheticCamera
 }
@@ -76,6 +78,9 @@ func (s *Session) Synthetic() *SyntheticCamera { return s.synthetic }
 // the system's does while its cause lasts. Interrupt(NotInterrupted) is
 // EndInterruption.
 func (c *SyntheticCamera) Interrupt(why Interruption) {
+	if c == nil {
+		return
+	}
 	if why < NotInterrupted || why > InterruptedOther {
 		why = InterruptedOther
 	}
@@ -84,7 +89,11 @@ func (c *SyntheticCamera) Interrupt(why Interruption) {
 
 // EndInterruption ends an interruption: frames return by themselves,
 // without Play, and Interruption reads NotInterrupted.
-func (c *SyntheticCamera) EndInterruption() { c.cam.interrupted.Store(int32(NotInterrupted)) }
+func (c *SyntheticCamera) EndInterruption() {
+	if c != nil {
+		c.cam.interrupted.Store(int32(NotInterrupted))
+	}
+}
 
 // Fail makes capture fail with err, as a camera fails that stops by itself:
 // the camera turns off, the session reports Failed with err's text in its
@@ -96,6 +105,9 @@ func (c *SyntheticCamera) EndInterruption() { c.cam.interrupted.Store(int32(NotI
 // plays, interrupted or not; a session that is not playing fails when it
 // next plays. A second Fail before then replaces the first.
 func (c *SyntheticCamera) Fail(err error) {
+	if c == nil {
+		return
+	}
 	if err == nil {
 		err = fmt.Errorf("%w: the capture session stopped", ErrDeviceUnavailable)
 	}

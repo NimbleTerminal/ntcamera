@@ -453,10 +453,19 @@ func TestSyntheticFailureUnderARateCap(t *testing.T) {
 	}
 }
 
-// Only a synthetic session has a synthetic camera.
+// Only a synthetic session has a synthetic camera. Its calls on any other
+// session's, which is nil, do nothing.
 func TestOnlyASyntheticSessionHasASyntheticCamera(t *testing.T) {
-	s, _ := pipeSession(t, new(testCapture), Mode{"video0", "YUYV", 640, 480})
+	s, statuses := pipeSession(t, new(testCapture), Mode{"video0", "YUYV", 640, 480})
 	if s.Synthetic() != nil {
 		t.Fatal("a camera session has a synthetic camera")
+	}
+	waitFor(t, statuses, ntmediabox.Playing)
+	s.Synthetic().Interrupt(InterruptedByAnotherApp)
+	s.Synthetic().EndInterruption()
+	s.Synthetic().Fail(nil)
+	time.Sleep(100 * time.Millisecond)
+	if s.State() != ntmediabox.Playing || s.Interruption() != NotInterrupted {
+		t.Fatalf("a camera session after nil synthetic calls: %v, %v", s.State(), s.Interruption())
 	}
 }

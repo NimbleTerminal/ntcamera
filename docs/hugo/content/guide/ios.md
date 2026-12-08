@@ -269,7 +269,7 @@ Checked by `TestSyntheticSession` on a Mac and by `TestIOSSyntheticSession` insi
 
 #### Interruptions and failures on request
 
-`session.Synthetic()` returns the synthetic camera behind a synthetic session (and `nil` for any other). Its calls make the session report what a camera's session reports when iOS interrupts the camera, when the interruption ends, and when capture fails, through the same calls and statuses, so a program's tests can drive its handling of each:
+`session.Synthetic()` returns the synthetic camera behind a synthetic session, and `nil` for any other, on which its calls do nothing. Its calls make the session report what a camera's session reports when iOS interrupts the camera, when the interruption ends, and when capture fails, through the same calls and statuses, so a program's tests can drive its handling of each:
 
 ```go
 cam := session.Synthetic()
