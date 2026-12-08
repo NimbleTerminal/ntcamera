@@ -61,13 +61,15 @@ import (
 // callback, which owns its picture as before, and the session first copies
 // the frame into memory of its own, reused from frame to frame, for
 // FrameInto: one more copy of each frame while both are used. Pause, Stop,
-// Reconfigure and Close let go of the frame the session kept, zero its own
-// copy and let go of that too, so no earlier frame stays reachable from
-// the session; after Close it keeps none. Either way
-// each frame is still a new picture as it arrives from the backend, which
-// ntmediabox allocates; FrameInto saves the program's own copies, not
-// those. MaxFrameRate applies to the frames FrameInto sees as to the
-// callback's.
+// Reconfigure and Close let go of what the session kept: with a callback
+// they zero the session's copy and let it go; without one they let go of
+// the delivered picture it kept, which no one else holds, without zeroing
+// it. Either way no earlier frame stays reachable from the session. A
+// frame of an older generation that arrives after Reconfigure or Stop is
+// not kept, nor is any frame after Close. Each frame is still a new
+// picture as it arrives from the backend, which ntmediabox allocates;
+// FrameInto saves the program's own copies, not those. MaxFrameRate
+// applies to the frames FrameInto sees as to the callback's.
 //
 // It is safe to call from any goroutine, and like State it never waits for
 // a command under way.
@@ -135,17 +137,22 @@ type frameSlot struct {
 	own image.RGBA
 	// closed says the session was closed: nothing is kept after.
 	closed bool
+	// current is the generation in force when the slot was last dropped:
+	// a frame of an older one, still on its way then, is not kept.
+	current uint64
 }
 
 // put keeps f as the newest frame: the picture itself, which no one else
 // holds, or with copied a copy of it in the slot's own memory. It keeps
-// nothing once stopped is set, nor after close. Pause and Stop set stopped
-// before they drop the unread frame under the same lock, so a frame that
-// races them is either dropped or never kept; so does Close with closed.
+// nothing once stopped is set, nor after close, nor a frame of an older
+// generation than the one in force at the last drop. Pause and Stop set
+// stopped, and Reconfigure and Stop start a generation, before they drop
+// the unread frame under the same lock, so a frame that races them is
+// either dropped or never kept; so does Close with closed.
 func (k *frameSlot) put(f ntmediabox.Frame, copied bool, stopped *atomic.Bool) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	if k.closed || stopped.Load() {
+	if k.closed || stopped.Load() || f.Gen < k.current {
 		return
 	}
 	img := f.Image
@@ -164,10 +171,14 @@ func (k *frameSlot) put(f ntmediabox.Frame, copied bool, stopped *atomic.Bool) {
 }
 
 // drop lets go of the frame kept, read or not, as the camera stops or
-// changes mode, and zeroes and lets go of the slot's own copy, so no byte
-// of an earlier frame stays reachable from the session.
-func (k *frameSlot) drop() {
+// changes mode, and zeroes and lets go of the slot's own copy, so no
+// earlier frame stays reachable from the session through the slot. gen is
+// the generation now in force; a frame of an older one is not kept after.
+// The frame kept without a callback is the delivered picture itself, which
+// is let go, not zeroed.
+func (k *frameSlot) drop(gen uint64) {
 	k.mu.Lock()
+	k.current = max(k.current, gen)
 	k.release()
 	k.mu.Unlock()
 }

@@ -281,7 +281,7 @@ func (s *Session) Reconfigure(format string, width, height int) error {
 		return err
 	}
 	s.sent()
-	s.frames.drop()
+	s.frames.drop(s.client.Gen())
 	return nil
 }
 
@@ -407,7 +407,7 @@ func (s *Session) command(stopped bool, send func() error) error {
 		}
 		// A frame kept for FrameInto belongs to the run that ended.
 		if stopped {
-			s.frames.drop()
+			s.frames.drop(s.client.Gen())
 		}
 	}
 	return err

@@ -594,3 +594,54 @@ func TestFrameIntoKeepsNoFrameAfterTheCameraStops(t *testing.T) {
 	s.deliver(late)
 	empty("a frame delivered after Close", nil)
 }
+
+// A frame of a generation older than the one in force, still on its way
+// when Reconfigure or Stop returns, is not kept when it arrives: not after
+// Reconfigure, nor after a Stop, a Reconfigure and the Play that follows.
+func TestFrameIntoRefusesAnOlderGeneration(t *testing.T) {
+	cam := newStepCamera()
+	s, statuses := pipeSessionWith(t, cam, Mode{"video0", "YUYV", 640, 480}, SessionOptions{Output: image.Pt(4, 2)}, func(ntmediabox.Frame) {})
+	waitFor(t, statuses, ntmediabox.Playing)
+	var dst image.RGBA
+	s.FrameInto(&dst)
+	late := func(gen uint64) ntmediabox.Frame {
+		f := ntmediabox.Frame{Gen: gen, Image: image.NewRGBA(image.Rect(0, 0, 4, 2))}
+		for i := range f.Image.Pix {
+			f.Image.Pix[i] = 0x5A
+		}
+		return f
+	}
+	empty := func(after string) {
+		t.Helper()
+		s.frames.mu.Lock()
+		img, own := s.frames.img, s.frames.own.Pix
+		s.frames.mu.Unlock()
+		if img != nil || own != nil {
+			t.Fatalf("after %s and a frame of an older generation, the slot holds a frame (%v) or its copy (%d bytes)", after, img != nil, len(own))
+		}
+	}
+	old := s.Gen()
+	if err := s.Reconfigure("YUYV", 320, 240); err != nil {
+		t.Fatal(err)
+	}
+	s.deliver(late(old))
+	empty("Reconfigure")
+	settled(t, s, statuses)
+	old = s.Gen()
+	if err := s.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Reconfigure("YUYV", 640, 480); err != nil {
+		t.Fatal(err)
+	}
+	settled(t, s, statuses)
+	if err := s.Play(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, statuses, ntmediabox.Playing)
+	s.deliver(late(old))
+	empty("Stop, Reconfigure and Play")
+	cam.steps <- 7
+	frameInto(t, s, &dst)
+	filled(t, &dst, 7)
+}
