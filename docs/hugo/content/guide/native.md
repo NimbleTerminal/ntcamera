@@ -88,6 +88,35 @@ Three things to know about the callbacks:
 
 The worker sends at most 30 frames a second and always the newest: when the camera produces frames faster than they are read, the older ones are skipped. A frame carries `Gen`, which changes with each new request, and `Seq`, which counts frames within it. Neither is a capture time.
 
+## FrameInto: the newest frame, into your picture
+
+A program that draws from its own loop can take frames there instead of from the callback. `session.FrameInto(dst)` copies the newest frame into a picture the program keeps, as the browser's `FrameInto` does, and reports whether there was a new one:
+
+```go
+session, err := ntcamera.StartSessionWithOptions(cfg, mode, opts, onStatus, nil)
+// …
+var picture image.RGBA
+for range ticker.C { // the program's frame loop
+	ok, err := session.FrameInto(&picture)
+	switch {
+	case err != nil:
+		// io.EOF after Close; otherwise the session's Failure.
+	case ok:
+		draw(&picture) // picture.Bounds() is this frame's size
+	}
+}
+```
+
+- **Which frame.** The one the callback would get: fitted into the output box, turned with `Upright`, mirrored with `Mirror`, and no more often than `MaxFrameRate` allows. It returns `true` for a frame newer than the last one it returned.
+- **When there is none.** It returns `false, nil` and leaves the picture alone when no newer frame has come (as while iOS has interrupted the camera), from `Pause` or `Stop` until `Play`, and whenever `State` is not `Playing`. A frame that came before `Pause`, or that the backend took after `Pause` returned, is not returned after `Play`; one the camera took just before a `Pause` that `Play` follows within a frame's time can be. After `Close` it returns `io.EOF`; once the session has failed, its `Failure()`. A nil picture is an error.
+- **Its first call returns `false`.** The session keeps frames for `FrameInto` only from its first call on, so a program that never calls it pays nothing for it.
+- **The picture's memory.** It reuses the picture's memory when the picture owns it as packed rows covering exactly its bounds, as `image.NewRGBA` makes them, and the frame fits; otherwise, as for a `SubImage`, it gives the picture new memory and never writes into the old. Either way the picture's bounds become the frame's size from the origin, so the picture follows the frame as it changes size, as with `Upright` when the interface turns: a frame the same size as the last reuses the memory, and a larger one after a smaller takes new memory. A call allocates nothing for a frame that fits.
+- **With the callback.** Both may be used at once. Each frame still goes to the callback, which owns its picture as before, and the session copies the frame into memory of its own, reused from frame to frame, for `FrameInto`: one more copy of each frame while both are in use. With a nil callback the session keeps each frame as it arrives, with no copy.
+- **Not fewer allocations in delivery.** Each frame still arrives from the backend as a new picture that ntmediabox allocates, with the message that carried it. `FrameInto` saves the program's own copies and pictures, not those; `MaxFrameRate` reduces how many there are. See [Limits](../limits/#not-supported).
+- **Any goroutine.** It is safe from any goroutine, and like `State` it never waits for a `Pause`, `Play`, `Stop` or `Reconfigure` under way.
+
+Checked by tests on a Mac with a stand-in camera that gives frames one at a time, and on the synthetic camera: the memory rules above, which match the browser's `FrameInto` case for case, pause, stop and a new mode, a failure, both at once with a callback that changes its pictures, calls from several goroutines under the race detector, and `testing.AllocsPerRun` showing no allocation for a call that copies a frame into a picture it fits, with or without a callback, nor for a call that finds none. The same tests run as WebAssembly under Node, and the synthetic camera's in the iOS Simulator.
+
 ## The simpler entry point
 
 `ntcamera.Start` does the same as `StartSession` at the capture size and returns the underlying `*ntmediabox.Client`. Use it when the program speaks the media protocol itself. `StartSession` is the one to reach for otherwise: it adds state, typed failures and safe reconfiguration.

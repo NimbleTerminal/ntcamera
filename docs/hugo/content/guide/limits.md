@@ -15,7 +15,7 @@ What ntcamera does not do, and what has not been checked. Read this before depen
 - **Interlaced video.** Linux capture is progressive only.
 - **Capture times on native frames.** A native frame carries a sequence number and a generation, not when it was captured. The browser's `Next` does report a time.
 - **More than 30 frames a second natively.** The worker delivers at most 30 a second and skips the rest. `SessionOptions.MaxFrameRate` can lower that, not raise it.
-- **Native frames delivered into a picture the program supplies.** Each native frame arrives as a new picture, allocated by ntmediabox. `MaxFrameRate` reduces how many. In the browser, `FrameInto` does copy into the caller's picture.
+- **Native frames delivered without a new picture each.** Each native frame arrives from the backend as a new picture, with the message that carried it, both allocated by ntmediabox. `session.FrameInto`, like the browser's, copies the newest frame into a picture the program keeps and allocates nothing for a frame that fits it, but the delivery's allocations remain. `MaxFrameRate` reduces how many.
 - **Frames larger than 4096 pixels a side** natively.
 - **A process-wide stop.** Each session and each browser camera is closed by itself. There is no single call that stops every camera in a program.
 - **Installing with `go install`.** The picker and Camera Lab are separate modules built from a checkout. On Linux, use the release archive.

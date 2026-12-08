@@ -269,9 +269,10 @@ func syntheticFrames(t *testing.T, opts SessionOptions) (*Session, <-chan ntmedi
 }
 
 // noFrames checks that no frame arrives for a fifth of a second, after
-// dropping those already received.
+// dropping those already received or on their way.
 func noFrames(t *testing.T, frames <-chan ntmediabox.Frame, why string) {
 	t.Helper()
+	time.Sleep(50 * time.Millisecond)
 	for len(frames) > 0 {
 		<-frames
 	}

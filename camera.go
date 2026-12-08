@@ -132,6 +132,14 @@ type Session struct {
 
 	// synthetic is the synthetic camera behind a synthetic session.
 	synthetic *SyntheticCamera
+
+	// onFrame is the program's frame callback, or nil, and mirror says to
+	// flip each frame first (see deliver). Both are set before the client
+	// starts and never change.
+	onFrame func(ntmediabox.Frame)
+	mirror  bool
+	// frames keeps the newest frame for FrameInto.
+	frames frameSlot
 }
 
 // StartSession selects an exact acquisition mode and bounds the very first output
@@ -196,19 +204,6 @@ func (o SessionOptions) output(mode Mode) image.Point {
 	return image.Pt(mode.Width, mode.Height)
 }
 
-// frames wraps onFrame with what the host does to each frame.
-func (o SessionOptions) frames(onFrame func(ntmediabox.Frame)) func(ntmediabox.Frame) {
-	if !o.Mirror || onFrame == nil {
-		return onFrame
-	}
-	return func(f ntmediabox.Frame) {
-		if f.Image != nil {
-			mirrorRGBA(f.Image)
-		}
-		onFrame(f)
-	}
-}
-
 // captureOptions are what the backend applies while sampling a frame.
 type captureOptions struct {
 	upright bool
@@ -237,8 +232,9 @@ func startSession(helper helperFunc, cfg WorkerConfig, mode Mode, opts SessionOp
 		return nil, err
 	}
 	s := newSession(mode)
+	s.onFrame, s.mirror = onFrame, opts.Mirror
 	capture := captureOptions{upright: opts.Upright, frameInterval: interval, signals: s.signals}
-	client, err := startClient(helper, cfg, mode, opts.output(mode), capture, s.observe(onStatus), opts.frames(onFrame))
+	client, err := startClient(helper, cfg, mode, opts.output(mode), capture, s.observe(onStatus), s.deliver)
 	if err != nil {
 		return nil, err
 	}
@@ -282,6 +278,7 @@ func (s *Session) Reconfigure(format string, width, height int) error {
 		return err
 	}
 	s.signals.forget()
+	s.frames.drop()
 	return nil
 }
 
@@ -405,6 +402,10 @@ func (s *Session) command(stopped bool, send func() error) error {
 		// or that a late frame from before Pause would bring back.
 		if stopped || was {
 			s.signals.forget()
+		}
+		// So does a frame kept for FrameInto and not yet read.
+		if stopped {
+			s.frames.drop()
 		}
 	}
 	return err
