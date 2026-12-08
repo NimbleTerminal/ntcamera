@@ -520,3 +520,77 @@ func TestFrameIntoConcurrently(t *testing.T) {
 	close(stop)
 	wg.Wait()
 }
+
+// After Pause, Stop, Reconfigure and Close, no byte of an earlier frame
+// stays reachable from the session's frame slot: the frame it kept is let
+// go, its own copy is zeroed and let go, and after Close a frame that
+// arrives is not kept.
+func TestFrameIntoKeepsNoFrameAfterTheCameraStops(t *testing.T) {
+	cam := newStepCamera()
+	s, statuses := pipeSessionWith(t, cam, Mode{"video0", "YUYV", 640, 480}, SessionOptions{Output: image.Pt(4, 2)}, func(ntmediabox.Frame) {})
+	waitFor(t, statuses, ntmediabox.Playing)
+	var dst image.RGBA
+	s.FrameInto(&dst)
+	var v byte = 10
+	// kept takes a frame, so the slot holds its copy, and returns that
+	// copy's memory.
+	kept := func() []byte {
+		t.Helper()
+		v++
+		cam.steps <- v
+		frameInto(t, s, &dst)
+		s.frames.mu.Lock()
+		defer s.frames.mu.Unlock()
+		return s.frames.own.Pix
+	}
+	empty := func(after string, old []byte) {
+		t.Helper()
+		s.frames.mu.Lock()
+		img, own := s.frames.img, s.frames.own.Pix
+		s.frames.mu.Unlock()
+		if img != nil || own != nil {
+			t.Fatalf("after %s the slot still holds a frame (%v) or its copy (%d bytes)", after, img != nil, len(own))
+		}
+		for i, b := range old {
+			if b != 0 {
+				t.Fatalf("after %s byte %d of the copy is still %d", after, i, b)
+			}
+		}
+	}
+	old := kept()
+	if err := s.Pause(); err != nil {
+		t.Fatal(err)
+	}
+	empty("Pause", old)
+	waitFor(t, statuses, ntmediabox.Paused)
+	if err := s.Play(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, statuses, ntmediabox.Playing)
+	old = kept()
+	if err := s.Reconfigure("YUYV", 320, 240); err != nil {
+		t.Fatal(err)
+	}
+	empty("Reconfigure", old)
+	settled(t, s, statuses)
+	old = kept()
+	if err := s.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	empty("Stop", old)
+	if err := s.Reconfigure("YUYV", 640, 480); err != nil {
+		t.Fatal(err)
+	}
+	settled(t, s, statuses)
+	if err := s.Play(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, statuses, ntmediabox.Playing)
+	old = kept()
+	s.Close()
+	empty("Close", old)
+	late := ntmediabox.Frame{Gen: s.Gen(), Image: image.NewRGBA(image.Rect(0, 0, 4, 2))}
+	late.Image.Pix[0] = 1
+	s.deliver(late)
+	empty("a frame delivered after Close", nil)
+}

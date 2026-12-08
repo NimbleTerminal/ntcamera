@@ -377,7 +377,10 @@ func (s *Session) Dead() <-chan struct{} { return s.client.Dead() }
 func (s *Session) Err() error { return s.client.Err() }
 
 // Close releases the device and reaps the worker.
-func (s *Session) Close() error { return s.client.Close() }
+func (s *Session) Close() error {
+	s.frames.close()
+	return s.client.Close()
+}
 
 // Pause releases the streaming resources and keeps the selected mode.
 func (s *Session) Pause() error { return s.command(true, s.client.Pause) }

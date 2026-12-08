@@ -47,7 +47,10 @@ import (
 // FrameInto's copy is the only one. With one, each frame still goes to the
 // callback, which owns its picture as before, and the session first copies
 // the frame into memory of its own, reused from frame to frame, for
-// FrameInto: one more copy of each frame while both are used. Either way
+// FrameInto: one more copy of each frame while both are used. Pause, Stop,
+// Reconfigure and Close let go of the frame the session kept, zero its own
+// copy and let go of that too, so no earlier frame stays reachable from
+// the session; after Close it keeps none. Either way
 // each frame is still a new picture as it arrives from the backend, which
 // ntmediabox allocates; FrameInto saves the program's own copies, not
 // those. MaxFrameRate applies to the frames FrameInto sees as to the
@@ -115,19 +118,21 @@ type frameSlot struct {
 	read uint64      // the seq of the frame FrameInto last returned
 	// own holds the slot's copy of the newest frame when the frame also
 	// goes to the program's callback, which owns that picture. Its memory
-	// is reused from frame to frame.
+	// is reused from frame to frame while the camera runs.
 	own image.RGBA
+	// closed says the session was closed: nothing is kept after.
+	closed bool
 }
 
 // put keeps f as the newest frame: the picture itself, which no one else
 // holds, or with copied a copy of it in the slot's own memory. It keeps
-// nothing once stopped is set. Pause and Stop set it before they drop the
-// unread frame under the same lock, so a frame that races them is either
-// dropped or never kept.
+// nothing once stopped is set, nor after close. Pause and Stop set stopped
+// before they drop the unread frame under the same lock, so a frame that
+// races them is either dropped or never kept; so does Close with closed.
 func (k *frameSlot) put(f ntmediabox.Frame, copied bool, stopped *atomic.Bool) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	if stopped.Load() {
+	if k.closed || stopped.Load() {
 		return
 	}
 	img := f.Image
@@ -145,12 +150,29 @@ func (k *frameSlot) put(f ntmediabox.Frame, copied bool, stopped *atomic.Bool) {
 	k.seq++
 }
 
-// drop lets go of a frame not yet read, as the camera stops or changes
-// mode.
+// drop lets go of the frame kept, read or not, as the camera stops or
+// changes mode, and zeroes and lets go of the slot's own copy, so no byte
+// of an earlier frame stays reachable from the session.
 func (k *frameSlot) drop() {
 	k.mu.Lock()
-	k.img = nil
+	k.release()
 	k.mu.Unlock()
+}
+
+// close drops the frames as drop does and keeps none after, as the session
+// closes.
+func (k *frameSlot) close() {
+	k.mu.Lock()
+	k.closed = true
+	k.release()
+	k.mu.Unlock()
+}
+
+// release is drop with the lock held.
+func (k *frameSlot) release() {
+	k.img = nil
+	clear(k.own.Pix[:cap(k.own.Pix)])
+	k.own = image.RGBA{}
 }
 
 // into copies the newest frame of generation gen into dst, if it is newer
