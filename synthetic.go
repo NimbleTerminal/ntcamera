@@ -77,8 +77,12 @@ func (s *Session) Synthetic() *SyntheticCamera { return s.synthetic }
 // reads InterruptedOther if it is not one of the named reasons; whenever
 // it is not playing, Interruption reads NotInterrupted, as for a camera.
 // The interruption lasts through Pause, Play, Stop and Reconfigure, as
-// the system's does while its cause lasts. Interrupt(NotInterrupted) is
-// EndInterruption.
+// the system's does while its cause lasts, and a start while interrupted
+// plays interrupted. iOS may instead refuse such a start: by reading the
+// capture code, a session started while iOS would interrupt it fails to
+// start. To test that, Fail the camera while it is off, with the error a
+// failed start gives ("AVFoundation could not start the capture
+// session"). Interrupt(NotInterrupted) is EndInterruption.
 func (c *SyntheticCamera) Interrupt(why Interruption) {
 	if c == nil {
 		return
@@ -109,8 +113,10 @@ func (c *SyntheticCamera) EndInterruption() {
 // that text. A nil err, or one whose text is empty, fails as an iOS camera
 // that stops by itself does, matching ErrDeviceUnavailable.
 // Reconfigure starts the camera again. The failure comes while the session
-// plays, interrupted or not; a session that is not playing fails when it
-// next plays. A second Fail before then replaces the first.
+// plays, interrupted or not. Set while the session is paused or stopped, it
+// fails the next start, by Play or Reconfigure, before the session reads
+// Playing, as a camera that cannot start does. A second Fail before then
+// replaces the first.
 func (c *SyntheticCamera) Fail(err error) {
 	if c == nil {
 		return
@@ -202,6 +208,10 @@ func (c *syntheticCamera) alive() error {
 func (c *syntheticCamera) Start(format string, width, height int) error {
 	if format != "BGRA" || width < 1 || height < 1 || width > ntmediabox.MaxFrameSide || height > ntmediabox.MaxFrameSide {
 		return errors.New("ntcamera: invalid synthetic camera mode")
+	}
+	// A failure set while the camera was off fails its start.
+	if err := c.alive(); err != nil {
+		return err
 	}
 	c.width, c.height = width, height
 	c.still = drawStill(width, height)

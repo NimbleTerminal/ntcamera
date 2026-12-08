@@ -474,6 +474,50 @@ func TestSyntheticFailureTextIsSanitized(t *testing.T) {
 	}
 }
 
+// A failure set while the session is paused or stopped makes the next
+// start fail, without the session reading Playing first, as iOS does, by
+// reading its code, for a session started while it would interrupt it.
+func TestSyntheticFailureWhileOffFailsTheStart(t *testing.T) {
+	const couldNotStart = "AVFoundation could not start the capture session"
+	s, frames, statuses := syntheticFrames(t, SessionOptions{})
+	waitFor(t, statuses, ntmediabox.Playing)
+	receive(t, frames)
+	failsToStart := func(start func() error) {
+		t.Helper()
+		s.Synthetic().Fail(errors.New(couldNotStart))
+		if err := start(); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			st := receive(t, statuses)
+			if st.Gen != s.Gen() {
+				continue
+			}
+			if st.State == ntmediabox.Playing {
+				t.Fatalf("the session read Playing before it failed to start")
+			}
+			if st.State == ntmediabox.Failed {
+				if st.Err != couldNotStart {
+					t.Fatalf("failed with %q", st.Err)
+				}
+				return
+			}
+		}
+	}
+	if err := s.Pause(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, statuses, ntmediabox.Paused)
+	failsToStart(s.Play)
+	failsToStart(func() error { return s.Reconfigure("BGRA", 64, 48) })
+	if err := s.Reconfigure("BGRA", 64, 48); err != nil {
+		t.Fatal(err)
+	}
+	if st := settled(t, s, statuses); st.State != ntmediabox.Playing {
+		t.Fatalf("Reconfigure after a failed start: %+v", st)
+	}
+}
+
 // A failure is noticed within a tick when a frame-rate cap skips the
 // tick, as for a camera on iOS.
 func TestSyntheticFailureUnderARateCap(t *testing.T) {
