@@ -235,6 +235,7 @@ func startSession(helper helperFunc, cfg WorkerConfig, mode Mode, opts SessionOp
 	}
 	s := newSession(mode)
 	s.onFrame, s.mirror = onFrame, opts.Mirror
+	s.signals.sent.Store(1) // the first open, which startClient sends
 	capture := captureOptions{upright: opts.Upright, frameInterval: interval, signals: s.signals}
 	client, err := startClient(helper, cfg, mode, opts.output(mode), capture, s.observe(onStatus), s.deliver)
 	if err != nil {
@@ -279,7 +280,7 @@ func (s *Session) Reconfigure(format string, width, height int) error {
 	if err := s.client.OpenMedia(req); err != nil {
 		return err
 	}
-	s.signals.forget()
+	s.sent()
 	s.frames.drop()
 	return nil
 }
@@ -398,22 +399,26 @@ func (s *Session) command(stopped bool, send func() error) error {
 	err := send()
 	if err == nil {
 		was := s.stopped.Swap(stopped)
+		s.sent()
 		// Play turning a paused session on again tells a rate gate on
 		// the host to let the first frame through.
 		if was && !stopped && s.signals != nil {
 			s.signals.restarts.Add(1)
 		}
-		// The numbers behind the last frame belong to the run that ended,
-		// or that a late frame from before Pause would bring back.
-		if stopped || was {
-			s.signals.forget()
-		}
-		// So does a frame kept for FrameInto and not yet read.
+		// A frame kept for FrameInto belongs to the run that ended.
 		if stopped {
 			s.frames.drop()
 		}
 	}
 	return err
+}
+
+// sent counts a command sent that the backend counts as handled, so
+// CaptureInfo ignores the numbers behind frames from before it.
+func (s *Session) sent() {
+	if s.signals != nil {
+		s.signals.sent.Add(1)
+	}
 }
 
 // Resize changes the bounding box for delivered frames.

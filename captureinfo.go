@@ -80,7 +80,10 @@ func (s TurnSource) String() string {
 // CaptureInfo returns what the session's latest frame came from, and false
 // before its first frame, from Pause or Stop until Play, after Play or
 // Reconfigure until a frame of the new run arrives, and where the backend
-// cannot say: only iOS and iPadOS, and the synthetic camera, report it.
+// cannot say: only iOS and iPadOS, and the synthetic camera, report it. A
+// frame of the new run is one the backend took after it had handled every
+// Pause, Play, Stop and Reconfigure the session had sent, so a frame taken
+// before, even one that arrives after those calls return, never counts.
 // After a failure it keeps the last frame's numbers, until Reconfigure.
 // Poll it, for example once a second, to log how a camera delivers its
 // frames; like State, it never waits for a command. It is diagnostic; see
@@ -89,8 +92,10 @@ func (s *Session) CaptureInfo() (CaptureInfo, bool) {
 	if s.signals == nil || s.stopped.Load() {
 		return CaptureInfo{}, false
 	}
-	if p := s.signals.capture.Load(); p != nil {
-		return *p, true
+	// Numbers from a frame the backend took before it handled every
+	// command the session has sent belong to the run before.
+	if p := s.signals.capture.Load(); p != nil && p.commands == s.signals.sent.Load() {
+		return p.info, true
 	}
 	return CaptureInfo{}, false
 }

@@ -39,6 +39,12 @@ type decoder struct {
 	// signals receives what the camera says beside the protocol, for a
 	// backend in the host's process; nil in a worker process.
 	signals *backendSignals
+	// commands counts the host's commands handled: each Load, Play, Pause
+	// and Unload that Serve calls for an open, play, pause or stop, as the
+	// session counts those it sends (backendSignals.sent). The numbers
+	// behind a frame carry it, so the session can tell a frame taken
+	// before its latest command was handled.
+	commands uint64
 }
 
 func serve(conn io.ReadWriter, device string, cam capture) error {
@@ -78,10 +84,11 @@ func (d *decoder) clock() time.Time {
 }
 
 func (d *decoder) Load(req ntmediabox.OpenRequest) error {
+	d.commands++
 	// A raw media open advances the protocol generation, even if rejected.
 	// Stop the previous stream so its frames cannot be mislabeled. Session
 	// validates reconfiguration on the host before sending an open.
-	if err := d.Unload(); err != nil {
+	if err := d.unload(); err != nil {
 		return err
 	}
 	mode, err := parseMode(req, d.device)
@@ -90,12 +97,17 @@ func (d *decoder) Load(req ntmediabox.OpenRequest) error {
 	}
 	d.mode, d.state = mode, ntmediabox.Paused
 	if req.Autoplay {
-		return d.Play()
+		return d.play()
 	}
 	return nil
 }
 
 func (d *decoder) Play() error {
+	d.commands++
+	return d.play()
+}
+
+func (d *decoder) play() error {
 	if d.state == ntmediabox.Playing || d.state == ntmediabox.Loading {
 		return nil
 	}
@@ -124,6 +136,7 @@ func (d *decoder) start() error {
 }
 
 func (d *decoder) Pause() error {
+	d.commands++
 	if d.state != ntmediabox.Playing && d.state != ntmediabox.Loading {
 		return nil
 	}
@@ -178,10 +191,8 @@ func (d *decoder) inform() {
 	if !ok {
 		return
 	}
-	if last := d.signals.capture.Load(); last == nil || *last != info {
-		changed := new(CaptureInfo)
-		*changed = info
-		d.signals.capture.Store(changed)
+	if last := d.signals.capture.Load(); last == nil || last.info != info || last.commands != d.commands {
+		d.signals.capture.Store(&capturedInfo{info: info, commands: d.commands})
 	}
 }
 
@@ -194,7 +205,13 @@ func (d *decoder) Status() (ntmediabox.Status, error) {
 	return ntmediabox.Status{State: d.state}, err
 }
 
+// Unload is Serve's for a stop.
 func (d *decoder) Unload() error {
+	d.commands++
+	return d.unload()
+}
+
+func (d *decoder) unload() error {
 	d.mode, d.state = Mode{}, ntmediabox.Idle
 	d.signals.forget()
 	defer d.publish()
@@ -205,7 +222,7 @@ func (d *decoder) Unload() error {
 	return nil
 }
 
-func (d *decoder) Close() error { return d.Unload() }
+func (d *decoder) Close() error { return d.unload() }
 
 var errPlaybackOnly = errors.New("ntcamera: live camera does not support this playback control")
 

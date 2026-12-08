@@ -4,6 +4,7 @@ import (
 	"image"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"nimbleterminal.dev/ntmediabox"
 )
@@ -254,11 +255,26 @@ func (c *gatedCamera) hold(t *testing.T) {
 	receive(t, c.inside)
 }
 
-// A frame the backend takes after Pause or Stop has returned on the host,
-// before it has handled the command, does not bring CaptureInfo back.
-func TestCaptureInfoIgnoresAFrameAfterPause(t *testing.T) {
-	for _, command := range []string{"Pause", "Stop"} {
-		t.Run(command, func(t *testing.T) {
+// A frame the backend took before it handled the host's latest command
+// does not bring CaptureInfo back: not after Pause and the Play that
+// follows it, nor after Reconfigure, until a frame taken since arrives.
+// The backend is held inside a frame while the commands return on the
+// host, then held again while it sends that frame, so it cannot handle
+// them meanwhile.
+func TestCaptureInfoIgnoresAFrameFromBeforeACommand(t *testing.T) {
+	for _, step := range []struct {
+		name     string
+		commands func(*Session) error
+	}{
+		{"Pause and Play", func(s *Session) error {
+			if err := s.Pause(); err != nil {
+				return err
+			}
+			return s.Play()
+		}},
+		{"Reconfigure", func(s *Session) error { return s.Reconfigure("BGRA", 16, 9) }},
+	} {
+		t.Run(step.name, func(t *testing.T) {
 			cam := newGatedCamera()
 			frames := make(chan ntmediabox.Frame, 64)
 			session, _, backend, statuses := holdingSessionWith(t, cam, Mode{"camera", "BGRA", 16, 9}, SessionOptions{Output: image.Pt(64, 64)}, func(f ntmediabox.Frame) {
@@ -269,23 +285,28 @@ func TestCaptureInfoIgnoresAFrameAfterPause(t *testing.T) {
 			})
 			waitFor(t, statuses, ntmediabox.Playing)
 			receive(t, frames)
-			cam.hold(t) // Serve is inside Frame
-			call := session.Pause
-			if command == "Stop" {
-				call = session.Stop
+			if _, ok := session.CaptureInfo(); !ok {
+				t.Fatal("no information after the first frame")
 			}
-			if err := call(); err != nil {
+			cam.hold(t) // Serve is inside Frame
+			if err := step.commands(session); err != nil {
 				t.Fatal(err)
 			}
-			// The late frame is taken, and its numbers kept, before Serve
-			// sends it; holding that send keeps the backend from handling
-			// the command meanwhile.
 			release := backend.hold()
-			defer release()
 			close(cam.gate)
-			receive(t, backend.waiting)
+			receive(t, backend.waiting) // the late frame is taken, and held on its way
 			if info, ok := session.CaptureInfo(); ok {
-				t.Fatalf("after %s returned, a late frame gave %+v", command, info)
+				release()
+				t.Fatalf("after %s returned, a frame from before gave %+v", step.name, info)
+			}
+			release()
+			for deadline := time.Now().Add(3 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+				if _, ok := session.CaptureInfo(); ok {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("no information from the frames after %s", step.name)
+				}
 			}
 		})
 	}

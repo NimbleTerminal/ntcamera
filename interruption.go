@@ -82,8 +82,19 @@ type backendSignals struct {
 	// again, so a rate gate on the host can start afresh.
 	restarts atomic.Uint64
 	// capture is the numbers behind the latest frame, from a backend that
-	// keeps them (Session.CaptureInfo).
-	capture atomic.Pointer[CaptureInfo]
+	// keeps them (Session.CaptureInfo), with the commands it had handled.
+	capture atomic.Pointer[capturedInfo]
+	// sent counts the commands the session has sent that the backend
+	// counts as handled (decoder.commands): the first open, and each
+	// Reconfigure, Play, Pause and Stop.
+	sent atomic.Uint64
+}
+
+// capturedInfo is the numbers behind a frame and how many of the host's
+// commands the backend had handled when it took the frame.
+type capturedInfo struct {
+	info     CaptureInfo
+	commands uint64
 }
 
 // Interruption reports whether the system has interrupted this playing
