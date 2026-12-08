@@ -166,12 +166,14 @@ type SessionOptions struct {
 	// the app's interface orientation at the moment the frame was taken,
 	// not for gravity. On iOS 27 and later the turn is AVFoundation's
 	// rotation coordinator's angle for the camera and the interface
-	// orientation, which knows how the camera is mounted. Before iOS 27 it
-	// comes from a table that assumes cameras mounted as phones long had
-	// them, which is wrong for some newer ones, such as the iPhone 17 Pro
-	// Max's front camera. A front or back camera's frame is usually
-	// portrait in a portrait interface and landscape in a landscape one,
-	// and its size can change when the interface turns. An external
+	// orientation, which knows how the camera is mounted. On iOS 16 to 26
+	// it comes from a fixed table that assumes cameras mounted as phones
+	// long had them, which is wrong for some newer ones, such as the
+	// iPhone 17 Pro Max's front camera; no device on those versions has
+	// been tried. CaptureInfo's TurnSource says which rule turned a frame.
+	// A front or back camera's frame is usually portrait in a portrait
+	// interface and landscape in a landscape one, and its size can change
+	// when the interface turns. An external
 	// camera's frames are left as the camera gives them. Other platforms
 	// deliver frames as the camera gives them, which for a desktop camera
 	// is upright. Upright does not mirror.
