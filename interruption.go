@@ -88,8 +88,10 @@ type backendSignals struct {
 
 // Interruption reports whether the system has interrupted this playing
 // session, and why. It reads NotInterrupted whenever State is not Playing.
-// Poll it with State, for example from the UI tick, to tell an interrupted
-// camera from one that is slow to send frames.
+// Poll it with State, for example from the UI tick or the frame loop, to
+// tell an interrupted camera from one that is slow to send frames. Like
+// State, it never waits for Pause, Play, Stop or Reconfigure under way on
+// another goroutine: it reads what the session last heard.
 //
 // Only iOS and iPadOS report interruptions. Elsewhere, and for the
 // synthetic camera, it is always NotInterrupted.

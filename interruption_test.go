@@ -1,6 +1,9 @@
 package ntcamera
 
 import (
+	"image"
+	"net"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -96,6 +99,125 @@ func TestSessionReportsInterruptionWhilePlaying(t *testing.T) {
 	session.Close()
 	if got := session.Interruption(); got != NotInterrupted {
 		t.Fatalf("a closed session reads %v", got)
+	}
+}
+
+// holdingConn is the host's end of a session's connection, whose writes a
+// test can hold: a command such as Pause then waits inside the session for
+// as long as the test likes, as it would for a backend slow to read.
+type holdingConn struct {
+	net.Conn
+	mu      sync.Mutex
+	gate    chan struct{} // while set, a write waits for it to close
+	waiting chan struct{} // told when a held write starts to wait
+}
+
+// hold makes the next writes wait until release is called.
+func (c *holdingConn) hold() (release func()) {
+	gate := make(chan struct{})
+	c.mu.Lock()
+	c.gate = gate
+	c.mu.Unlock()
+	return func() {
+		c.mu.Lock()
+		c.gate = nil
+		c.mu.Unlock()
+		close(gate)
+	}
+}
+
+func (c *holdingConn) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	gate := c.gate
+	c.mu.Unlock()
+	if gate != nil {
+		c.waiting <- struct{}{}
+		<-gate
+	}
+	return c.Conn.Write(p)
+}
+
+// holdingSession starts a session on cam, served in the test's process as
+// pipeSession does, whose commands the test can hold on their way out.
+func holdingSession(t *testing.T, cam capture, mode Mode) (*Session, *holdingConn, <-chan ntmediabox.Status) {
+	t.Helper()
+	conn := &holdingConn{waiting: make(chan struct{}, 1)}
+	helper := func(_ WorkerConfig, mode Mode, opts captureOptions, onStatus func(ntmediabox.Status), onFrame func(ntmediabox.Frame)) (*ntmediabox.Client, error) {
+		host, backend := net.Pipe()
+		conn.Conn = host
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			defer backend.Close()
+			_ = serveWith(backend, mode.Device, cam, opts)
+		}()
+		return ntmediabox.NewClientWithKill(conn, onStatus, onFrame, func() { <-done }), nil
+	}
+	statuses := make(chan ntmediabox.Status, 64)
+	s, err := startSession(helper, WorkerConfig{}, mode, SessionOptions{Output: image.Pt(4, 3)}, func(st ntmediabox.Status) { statuses <- st }, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s, conn, statuses
+}
+
+// Interruption, State, Failure and CaptureInfo read the session without
+// waiting for a command under way, so a program can call them from its
+// frame loop while another goroutine pauses, plays, stops or
+// reconfigures the camera, however long the backend takes to listen.
+func TestReadingASessionDoesNotWaitForACommand(t *testing.T) {
+	cam := new(interruptedCapture)
+	session, conn, statuses := holdingSession(t, cam, Mode{"default", "BGRA", 640, 480})
+	waitFor(t, statuses, ntmediabox.Playing)
+	cam.now.Store(int32(InterruptedByAnotherApp))
+	for deadline := time.Now().Add(2 * time.Second); session.Interruption() != InterruptedByAnotherApp; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("interruption %v", session.Interruption())
+		}
+	}
+	for _, step := range []struct {
+		name string
+		call func() error
+		want ntmediabox.State
+	}{
+		{"Pause", session.Pause, ntmediabox.Paused},
+		{"Play", session.Play, ntmediabox.Playing},
+		{"Reconfigure", func() error { return session.Reconfigure("BGRA", 320, 240) }, ntmediabox.Playing},
+		{"Stop", session.Stop, ntmediabox.Idle},
+	} {
+		release := conn.hold()
+		sent := make(chan error, 1)
+		go func() { sent <- step.call() }()
+		select {
+		case <-conn.waiting:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("%s did not start", step.name)
+		}
+		// The command now waits inside the session until release.
+		read := make(chan Interruption, 1)
+		go func() {
+			session.State()
+			session.Failure()
+			session.CaptureInfo()
+			read <- session.Interruption()
+		}()
+		select {
+		case got := <-read:
+			if step.name == "Pause" && got != InterruptedByAnotherApp {
+				t.Errorf("while Pause waits, Interruption reads %v", got)
+			}
+		case <-time.After(time.Second):
+			release()
+			<-read
+			t.Fatalf("reading the session waited for %s", step.name)
+		}
+		release()
+		if err := <-sent; err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		for s := receive(t, statuses); s.Gen != session.Gen() || s.State != step.want; s = receive(t, statuses) {
+		}
 	}
 }
 

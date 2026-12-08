@@ -191,7 +191,7 @@ iOS can take the camera from a session without the app asking. This happens when
 | The program called `Pause` meanwhile | `Paused`. Frames return only after `Play`. | `NotInterrupted`, as for every session that is not `Playing` |
 | The session stops with an error instead | `Failed`, matching `ErrDeviceUnavailable`, with the text `the capture session stopped`. `Reconfigure` with the mode starts it again. | `NotInterrupted` |
 
-`session.Interruption()` tells an interrupted session from a camera that is slow to send frames. Poll it with `session.State()`, for example from the UI tick, and show it:
+`session.Interruption()` tells an interrupted session from a camera that is slow to send frames. Poll it with `session.State()`, for example from the UI tick or the frame loop, and show it. Neither waits for a `Pause`, `Play`, `Stop` or `Reconfigure` under way on another goroutine:
 
 ```go
 if session.State() == ntmediabox.Playing {

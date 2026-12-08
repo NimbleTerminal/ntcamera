@@ -109,10 +109,17 @@ type Session struct {
 	device       string
 	avfoundation bool
 
-	// mu orders the commands that change whether the host wants capture
-	// and guards the last status.
-	mu       sync.Mutex
-	stopped  bool // the host last called Pause or Stop
+	// mu orders the commands that change whether the host wants capture.
+	// A command holds it while it is sent, which can wait as long as the
+	// backend takes to read, so nothing that only reads the session takes
+	// it.
+	mu      sync.Mutex
+	stopped bool // the host last called Pause or Stop
+
+	// statusMu guards the last status. It is held only to copy one in or
+	// out, never while sending, so State, Failure and Interruption never
+	// wait for a command, nor does the client's reader.
+	statusMu sync.Mutex
 	status   ntmediabox.Status
 	reported bool
 
@@ -240,9 +247,9 @@ func newSession(mode Mode) *Session {
 // observe wraps the caller's status callback so the session sees each report.
 func (s *Session) observe(onStatus func(ntmediabox.Status)) func(ntmediabox.Status) {
 	return func(status ntmediabox.Status) {
-		s.mu.Lock()
+		s.statusMu.Lock()
 		s.status, s.reported = status, true
-		s.mu.Unlock()
+		s.statusMu.Unlock()
 		if onStatus != nil {
 			onStatus(status)
 		}
@@ -311,7 +318,8 @@ func StatusError(status ntmediabox.Status) error {
 // Playing while capturing, Paused or Idle while off, Loading while waiting
 // for camera permission, and Failed. It is Loading from each new request
 // until the worker answers it, because the camera may be live in between.
-// After the worker exits it is Failed, or Idle following Close.
+// After the worker exits it is Failed, or Idle following Close. It never
+// waits for a command under way, so call it from a frame loop.
 func (s *Session) State() ntmediabox.State {
 	select {
 	case <-s.client.Dead():
@@ -321,27 +329,37 @@ func (s *Session) State() ntmediabox.State {
 		return ntmediabox.Idle
 	default:
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if !s.reported || s.status.Gen != s.client.Gen() {
+	status, ok := s.latest()
+	if !ok {
 		return ntmediabox.Loading
 	}
-	return s.status.State
+	return status.State
 }
 
-// Failure returns why State is Failed, or nil. See StatusError.
+// Failure returns why State is Failed, or nil. See StatusError. Like
+// State, it never waits for a command under way.
 func (s *Session) Failure() error {
 	select {
 	case <-s.client.Dead():
 		return s.client.Err()
 	default:
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if !s.reported || s.status.Gen != s.client.Gen() {
+	status, ok := s.latest()
+	if !ok {
 		return nil
 	}
-	return StatusError(s.status)
+	return StatusError(status)
+}
+
+// latest returns the worker's last status for the latest request, and
+// false until the worker has answered it.
+func (s *Session) latest() (ntmediabox.Status, bool) {
+	s.statusMu.Lock()
+	defer s.statusMu.Unlock()
+	if !s.reported || s.status.Gen != s.client.Gen() {
+		return ntmediabox.Status{}, false
+	}
+	return s.status, true
 }
 
 // Gen identifies the latest requested configuration.

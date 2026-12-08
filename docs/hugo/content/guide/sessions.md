@@ -36,7 +36,7 @@ Each request starts a new generation. Frames and statuses carry `Gen`, so discar
 
 ## State
 
-`session.State()` returns what the worker last reported. Use it for a camera indicator.
+`session.State()` returns what the worker last reported. Use it for a camera indicator. It, `session.Failure()` and `session.Interruption()` never wait for a `Pause`, `Play`, `Stop` or `Reconfigure` under way on another goroutine, however long the worker takes to read it, so a frame loop can call them every frame.
 
 | State | Meaning |
 | --- | --- |
