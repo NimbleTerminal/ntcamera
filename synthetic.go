@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"image"
 	"net"
+	"strings"
 	"sync/atomic"
+	"unicode/utf8"
 
 	"nimbleterminal.dev/ntcamera/internal/avfoundation"
 	"nimbleterminal.dev/ntmediabox"
@@ -99,8 +101,13 @@ func (c *SyntheticCamera) EndInterruption() {
 // the camera turns off, the session reports Failed with err's text in its
 // status and Failure, and StatusError and Failure match
 // ErrPermissionDenied, ErrPermissionTimeout and ErrDeviceUnavailable as
-// for a worker's error, by the text err begins with. A nil err fails as an
-// iOS camera that stops by itself does, matching ErrDeviceUnavailable.
+// for a worker's error, by the text err begins with. The text is made what
+// the media protocol carries: valid UTF-8, each run of invalid bytes
+// replaced by U+FFFD; each control character, and each Unicode line, paragraph or
+// direction control, replaced by a space; and cut to
+// ntmediabox.MaxErrBytes bytes at a character boundary. Failure's text is
+// that text. A nil err, or one whose text is empty, fails as an iOS camera
+// that stops by itself does, matching ErrDeviceUnavailable.
 // Reconfigure starts the camera again. The failure comes while the session
 // plays, interrupted or not; a session that is not playing fails when it
 // next plays. A second Fail before then replaces the first.
@@ -108,10 +115,40 @@ func (c *SyntheticCamera) Fail(err error) {
 	if c == nil {
 		return
 	}
-	if err == nil {
-		err = fmt.Errorf("%w: the capture session stopped", ErrDeviceUnavailable)
+	var text string
+	if err != nil {
+		text = protocolText(err.Error())
 	}
-	c.cam.fault.Store(&err)
+	if strings.TrimSpace(text) == "" {
+		text = fmt.Sprintf("%v: the capture session stopped", ErrDeviceUnavailable)
+	}
+	failure := errors.New(text)
+	c.cam.fault.Store(&failure)
+}
+
+// protocolText is s as a status's error can carry it whole: valid UTF-8,
+// with control characters and the Unicode line, paragraph and direction
+// controls that ntmediabox strips each replaced by a space, and no longer
+// than ntmediabox.MaxErrBytes. Invalid UTF-8 would end the connection, and
+// the rest would be stripped or cut on the way.
+func protocolText(s string) string {
+	s = strings.Map(func(r rune) rune {
+		switch {
+		case r < 0x20, r == 0x7f, r >= 0x80 && r <= 0x9f,
+			r == 0x061c, r == 0x200e, r == 0x200f, r == 0x2028, r == 0x2029,
+			r >= 0x202a && r <= 0x202e, r >= 0x2066 && r <= 0x2069:
+			return ' '
+		}
+		return r
+	}, strings.ToValidUTF8(s, "\uFFFD"))
+	if len(s) <= ntmediabox.MaxErrBytes {
+		return s
+	}
+	cut := ntmediabox.MaxErrBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
 }
 
 // startInProcess serves cam in the host's process over an in-memory

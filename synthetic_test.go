@@ -6,6 +6,7 @@ import (
 	"image"
 	"image/color"
 	"runtime"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -436,6 +437,41 @@ func checkSyntheticFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	failed("ntcamera: camera unavailable: the capture session stopped")
+}
+
+// Fail carries any error's text as the protocol can: valid UTF-8, with
+// control and direction characters as spaces, and no longer than a
+// status's error may be. The session stays connected and reads Failed
+// with that text.
+func TestSyntheticFailureTextIsSanitized(t *testing.T) {
+	for _, c := range []struct{ text, want string }{
+		{"bad \xff byte\nnext\tline \x1b[31mred\u202eend", "bad \uFFFD byte next line  [31mred end"},
+		{"ntcamera: camera unavailable:\r\nunplugged", "ntcamera: camera unavailable:  unplugged"},
+		{strings.Repeat("é", 600), strings.Repeat("é", 512)},
+		{"\x00", "ntcamera: camera unavailable: the capture session stopped"},
+	} {
+		s, frames, statuses := syntheticFrames(t, SessionOptions{})
+		waitFor(t, statuses, ntmediabox.Playing)
+		receive(t, frames)
+		s.Synthetic().Fail(errors.New(c.text))
+	wait:
+		for {
+			select {
+			case st := <-statuses:
+				if st.State == ntmediabox.Failed {
+					break wait
+				}
+			case <-s.Dead():
+				t.Fatalf("%q: the connection ended: %v", c.text, s.Err())
+			case <-time.After(3 * time.Second):
+				t.Fatalf("%q: no failure", c.text)
+			}
+		}
+		if err := s.Failure(); err == nil || err.Error() != c.want {
+			t.Fatalf("%q: failure %q, want %q", c.text, err, c.want)
+		}
+		s.Close()
+	}
 }
 
 // A failure is noticed within a tick when a frame-rate cap skips the
