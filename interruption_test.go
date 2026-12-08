@@ -141,25 +141,33 @@ func (c *holdingConn) Write(p []byte) (int, error) {
 // pipeSession does, whose commands the test can hold on their way out.
 func holdingSession(t *testing.T, cam capture, mode Mode) (*Session, *holdingConn, <-chan ntmediabox.Status) {
 	t.Helper()
-	conn := &holdingConn{waiting: make(chan struct{}, 1)}
+	s, host, _, statuses := holdingSessionWith(t, cam, mode, SessionOptions{Output: image.Pt(4, 3)}, nil)
+	return s, host, statuses
+}
+
+// holdingSessionWith is holdingSession with options and a frame callback.
+// The test can hold what the host sends, and what the backend sends.
+func holdingSessionWith(t *testing.T, cam capture, mode Mode, opts SessionOptions, onFrame func(ntmediabox.Frame)) (s *Session, host, backend *holdingConn, statuses <-chan ntmediabox.Status) {
+	t.Helper()
+	host = &holdingConn{waiting: make(chan struct{}, 1)}
+	backend = &holdingConn{waiting: make(chan struct{}, 1)}
 	helper := func(_ WorkerConfig, mode Mode, opts captureOptions, onStatus func(ntmediabox.Status), onFrame func(ntmediabox.Frame)) (*ntmediabox.Client, error) {
-		host, backend := net.Pipe()
-		conn.Conn = host
+		host.Conn, backend.Conn = net.Pipe()
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
 			defer backend.Close()
 			_ = serveWith(backend, mode.Device, cam, opts)
 		}()
-		return ntmediabox.NewClientWithKill(conn, onStatus, onFrame, func() { <-done }), nil
+		return ntmediabox.NewClientWithKill(host, onStatus, onFrame, func() { <-done }), nil
 	}
-	statuses := make(chan ntmediabox.Status, 64)
-	s, err := startSession(helper, WorkerConfig{}, mode, SessionOptions{Output: image.Pt(4, 3)}, func(st ntmediabox.Status) { statuses <- st }, nil)
+	reports := make(chan ntmediabox.Status, 64)
+	s, err := startSession(helper, WorkerConfig{}, mode, opts, func(st ntmediabox.Status) { reports <- st }, onFrame)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
-	return s, conn, statuses
+	return s, host, backend, reports
 }
 
 // Interruption, State, Failure and CaptureInfo read the session without

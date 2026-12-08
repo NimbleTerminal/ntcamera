@@ -220,3 +220,152 @@ func TestSessionCaptureInfoAfterPauseStopAndReconfigure(t *testing.T) {
 	cam.stalled.Store(false)
 	fresh("after Reconfigure")
 }
+
+// gatedCamera is avScript whose next frame, once the test arms it, waits
+// inside Frame until the test lets it go: Serve is then busy with that
+// frame while the host sends a command, and delivers it after the command
+// has returned on the host and before the backend has handled it.
+type gatedCamera struct {
+	avScript
+	armed  atomic.Bool
+	inside chan struct{}
+	gate   chan struct{}
+}
+
+func newGatedCamera() *gatedCamera {
+	c := &gatedCamera{inside: make(chan struct{}, 1), gate: make(chan struct{})}
+	buf, l := bgraBuffer(12, 9, 0, 1)
+	c.add(buf, l)
+	return c
+}
+
+func (c *gatedCamera) Frame(boxW, boxH int) ([]byte, int, int, error) {
+	if c.armed.CompareAndSwap(true, false) {
+		c.inside <- struct{}{}
+		<-c.gate
+	}
+	return c.avScript.Frame(boxW, boxH)
+}
+
+// hold arms the camera and waits until Serve is inside Frame.
+func (c *gatedCamera) hold(t *testing.T) {
+	t.Helper()
+	c.armed.Store(true)
+	receive(t, c.inside)
+}
+
+// A frame the backend takes after Pause or Stop has returned on the host,
+// before it has handled the command, does not bring CaptureInfo back.
+func TestCaptureInfoIgnoresAFrameAfterPause(t *testing.T) {
+	for _, command := range []string{"Pause", "Stop"} {
+		t.Run(command, func(t *testing.T) {
+			cam := newGatedCamera()
+			frames := make(chan ntmediabox.Frame, 64)
+			session, _, backend, statuses := holdingSessionWith(t, cam, Mode{"camera", "BGRA", 16, 9}, SessionOptions{Output: image.Pt(64, 64)}, func(f ntmediabox.Frame) {
+				select {
+				case frames <- f:
+				default:
+				}
+			})
+			waitFor(t, statuses, ntmediabox.Playing)
+			receive(t, frames)
+			cam.hold(t) // Serve is inside Frame
+			call := session.Pause
+			if command == "Stop" {
+				call = session.Stop
+			}
+			if err := call(); err != nil {
+				t.Fatal(err)
+			}
+			// The late frame is taken, and its numbers kept, before Serve
+			// sends it; holding that send keeps the backend from handling
+			// the command meanwhile.
+			release := backend.hold()
+			defer release()
+			close(cam.gate)
+			receive(t, backend.waiting)
+			if info, ok := session.CaptureInfo(); ok {
+				t.Fatalf("after %s returned, a late frame gave %+v", command, info)
+			}
+		})
+	}
+}
+
+// The pixel format is written as its four characters even when the first
+// or last of them is a quote.
+func TestCaptureInfoPixelFormatWithAQuote(t *testing.T) {
+	var f avFrames
+	_, l := bgraBuffer(4, 4, 0, 1)
+	l.format = uint32('\'')<<24 | uint32('A')<<16 | uint32('B')<<8 | uint32('\'')
+	f.inform(l, 0, turnNone)
+	if info, _ := f.captureInfo(); info.PixelFormat != "'AB'" {
+		t.Fatalf("pixel format %q, want %q", info.PixelFormat, "'AB'")
+	}
+	l.format = 0x00000001
+	f.inform(l, 0, turnNone)
+	if info, _ := f.captureInfo(); info.PixelFormat != "0x00000001" {
+		t.Fatalf("pixel format %q", info.PixelFormat)
+	}
+}
+
+// An upright frame from a camera that does not turn with the screen comes
+// before the interface orientation has been read, which reads -1.
+func TestCaptureInfoInterfaceNotYetRead(t *testing.T) {
+	f := &avFrames{width: 16, height: 9, upright: true, position: PositionExternal}
+	buf, l := bgraBuffer(16, 9, 0, 1)
+	l.orientation = interfacePending
+	r := &reader{t: t, buf: buf}
+	if _, _, _, err := f.frame(l, r.read, 64, 64); err != nil {
+		t.Fatal(err)
+	}
+	if info, ok := f.captureInfo(); !ok || info.Interface != -1 || info.TurnSource != TurnNone {
+		t.Fatalf("%+v, %v", info, ok)
+	}
+}
+
+// The synthetic camera reports what an external camera's frames would: its
+// buffer at the mode's size in BGRA, not turned, with no angles read. It
+// keeps nothing across a pause and follows a new mode.
+func TestSyntheticSessionCaptureInfo(t *testing.T) {
+	frames := make(chan ntmediabox.Frame, 64)
+	s, err := StartSyntheticSession(Mode{SyntheticDevice, "BGRA", 64, 48}, SessionOptions{Upright: true}, nil, func(f ntmediabox.Frame) {
+		select {
+		case frames <- f:
+		default:
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	next := func() {
+		t.Helper()
+		for len(frames) > 0 {
+			<-frames
+		}
+		for f := receive(t, frames); f.Gen != s.Gen(); f = receive(t, frames) {
+		}
+	}
+	next()
+	want := CaptureInfo{Buffer: image.Pt(64, 48), PixelFormat: "BGRA", InterfaceAngle: -1, HorizonAngle: -1, TurnSource: TurnNone}
+	if info, ok := s.CaptureInfo(); !ok || info != want {
+		t.Fatalf("%+v, %v; want %+v", info, ok, want)
+	}
+	if err := s.Pause(); err != nil {
+		t.Fatal(err)
+	}
+	if info, ok := s.CaptureInfo(); ok {
+		t.Fatalf("after Pause: %+v", info)
+	}
+	if err := s.Play(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Reconfigure("BGRA", 32, 24); err != nil {
+		t.Fatal(err)
+	}
+	next()
+	want.Buffer = image.Pt(32, 24)
+	if info, ok := s.CaptureInfo(); !ok || info != want {
+		t.Fatalf("after Reconfigure: %+v, %v; want %+v", info, ok, want)
+	}
+}

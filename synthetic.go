@@ -2,6 +2,7 @@ package ntcamera
 
 import (
 	"errors"
+	"image"
 	"net"
 
 	"nimbleterminal.dev/ntcamera/internal/avfoundation"
@@ -64,6 +65,8 @@ type syntheticCamera struct {
 	still   []byte
 	sampler avfoundation.Sampler
 	frames  uint64 // frames delivered, which the counter shows
+	// delivered says a frame has come since the camera started.
+	delivered bool
 }
 
 func (c *syntheticCamera) Start(format string, width, height int) error {
@@ -72,6 +75,7 @@ func (c *syntheticCamera) Start(format string, width, height int) error {
 	}
 	c.width, c.height = width, height
 	c.still = drawStill(width, height)
+	c.delivered = false
 	return nil
 }
 
@@ -79,7 +83,18 @@ func (c *syntheticCamera) Start(format string, width, height int) error {
 func (c *syntheticCamera) Release() error {
 	c.still = nil
 	c.sampler = avfoundation.Sampler{}
+	c.delivered = false
 	return nil
+}
+
+// captureInfo is what an external camera's frames would report: the
+// pattern is its buffer, at the mode's size in BGRA, and it is never
+// turned, so no angle or interface orientation is read.
+func (c *syntheticCamera) captureInfo() (CaptureInfo, bool) {
+	if !c.delivered {
+		return CaptureInfo{}, false
+	}
+	return CaptureInfo{Buffer: image.Pt(c.width, c.height), PixelFormat: "BGRA", InterfaceAngle: -1, HorizonAngle: -1, TurnSource: TurnNone}, true
 }
 
 func (c *syntheticCamera) Frame(boxW, boxH int) ([]byte, int, int, error) {
@@ -91,6 +106,7 @@ func (c *syntheticCamera) Frame(boxW, boxH int) ([]byte, int, int, error) {
 		return nil, 0, 0, err
 	}
 	c.frames++
+	c.delivered = true
 	drawMoving(pix, w, h, c.frames)
 	return pix, w, h, nil
 }

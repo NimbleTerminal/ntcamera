@@ -228,11 +228,27 @@ func (l avLayout) check(askedW, askedH int) (n, quarter int, err error) {
 // fourCC writes a CoreVideo pixel format as its four characters in quotes,
 // or in hexadecimal when they are not all printable.
 func fourCC(code uint32) string {
+	text, printable := fourCCChars(code)
+	if !printable {
+		return text
+	}
+	return "'" + text + "'"
+}
+
+// fourCCText is fourCC without the quotes.
+func fourCCText(code uint32) string {
+	text, _ := fourCCChars(code)
+	return text
+}
+
+// fourCCChars returns a pixel format's four characters and true, or its
+// number in hexadecimal and false when they are not all printable.
+func fourCCChars(code uint32) (string, bool) {
 	b := []byte{byte(code >> 24), byte(code >> 16), byte(code >> 8), byte(code)}
 	for _, c := range b {
 		if c < ' ' || c > '~' {
-			return fmt.Sprintf("0x%08x", code)
+			return fmt.Sprintf("0x%08x", code), false
 		}
 	}
-	return "'" + string(b) + "'"
+	return string(b), true
 }

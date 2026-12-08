@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -113,8 +114,10 @@ type Session struct {
 	// A command holds it while it is sent, which can wait as long as the
 	// backend takes to read, so nothing that only reads the session takes
 	// it.
-	mu      sync.Mutex
-	stopped bool // the host last called Pause or Stop
+	mu sync.Mutex
+	// stopped says the host last called Pause or Stop. It changes only
+	// under mu, once the command is sent, and is read without it.
+	stopped atomic.Bool
 
 	// statusMu guards the last status. It is held only to copy one in or
 	// out, never while sending, so State, Failure and Interruption never
@@ -268,7 +271,7 @@ func (s *Session) Reconfigure(format string, width, height int) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	req, err := (Mode{s.device, format, width, height}).OpenRequest(!s.stopped)
+	req, err := (Mode{s.device, format, width, height}).OpenRequest(!s.stopped.Load())
 	if err != nil {
 		return err
 	}
@@ -389,15 +392,17 @@ func (s *Session) command(stopped bool, send func() error) error {
 	defer s.mu.Unlock()
 	err := send()
 	if err == nil {
+		was := s.stopped.Swap(stopped)
 		// Play turning a paused session on again tells a rate gate on
 		// the host to let the first frame through.
-		if s.stopped && !stopped && s.signals != nil {
+		if was && !stopped && s.signals != nil {
 			s.signals.restarts.Add(1)
 		}
-		if stopped {
+		// The numbers behind the last frame belong to the run that ended,
+		// or that a late frame from before Pause would bring back.
+		if stopped || was {
 			s.signals.forget()
 		}
-		s.stopped = stopped
 	}
 	return err
 }

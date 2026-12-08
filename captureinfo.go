@@ -1,22 +1,21 @@
 package ntcamera
 
-import (
-	"image"
-	"strings"
-)
+import "image"
 
 // CaptureInfo is what a session's latest frame came from, in numbers only:
 // nothing in it comes from the picture. It is for diagnosis, such as
 // logging how a camera delivers its frames: what it holds, and how, may
-// change between versions, so do not build behaviour on it. Only the iOS
-// and iPadOS backend, which runs in the app's process, reports it.
+// change between versions, so do not build behaviour on it. The iOS and
+// iPadOS backend, which runs in the app's process, reports it, and so does
+// the synthetic camera, as an external camera's would read: its buffer at
+// the mode's size in BGRA, not turned, with no angle read.
 type CaptureInfo struct {
 	// Buffer is the camera buffer's size as AVFoundation delivered it,
-	// before any turn or scaling.
+	// before any turn or scaling. It need not be the mode's size.
 	Buffer image.Point
 	// PixelFormat is the buffer's CoreVideo pixel format as its four
 	// characters, such as "BGRA", or in hexadecimal when they are not all
-	// printable.
+	// printable. Only BGRA buffers are delivered as frames.
 	PixelFormat string
 	// ConnectionRotation is the degrees the video connection had turned
 	// the buffer clockwise.
@@ -35,12 +34,19 @@ type CaptureInfo struct {
 	InterfaceAngle, HorizonAngle int
 	// Interface is the interface orientation the frame was turned for, a
 	// UIInterfaceOrientation raw value: 1 portrait, 2 upside down, 3
-	// landscape right, 4 landscape left, and 0 unknown or not read.
+	// landscape right, 4 landscape left, 0 unknown or not read (a session
+	// without Upright, or outside an app), and -1 not yet read, for an
+	// upright frame from a camera that does not wait for it, such as an
+	// external one.
 	Interface int
-	// QuarterTurns is the clockwise quarter turns the frame was given from
-	// the buffer as delivered, 0 to 3, after undoing the connection's turn.
+	// QuarterTurns is the clockwise quarter turns applied to the buffer as
+	// delivered, 0 to 3: the turn for the interface, less any the
+	// connection had already given the buffer.
 	QuarterTurns int
-	// TurnSource says where the turn for the interface came from.
+	// TurnSource says where the turn for the interface came from, and so
+	// which rule turned the frame: on iOS 16 to 26 always TurnTable for a
+	// front or back camera's upright frame, and on iOS 27 and later
+	// TurnInterfaceAngle unless the coordinator's angle was unusable.
 	TurnSource TurnSource
 }
 
@@ -51,8 +57,10 @@ const (
 	// TurnNone is a frame not turned for the interface: a session without
 	// Upright, or a camera that does not turn with the screen.
 	TurnNone TurnSource = iota
-	// TurnTable is the turn table, used before iOS 27 and wherever there
-	// is no usable interface angle.
+	// TurnTable is the fixed turn table, which assumes a camera mounted as
+	// phones long had them. It turns every upright frame from a front or
+	// back camera on iOS 16 to 26, and on iOS 27 and later any whose
+	// interface angle is unusable.
 	TurnTable
 	// TurnInterfaceAngle is the rotation coordinator's angle for the
 	// interface orientation, on iOS 27 and later.
@@ -70,12 +78,15 @@ func (s TurnSource) String() string {
 }
 
 // CaptureInfo returns what the session's latest frame came from, and false
-// before its first frame, after Pause, Stop or Reconfigure until a frame of
-// the new run arrives, and where the backend cannot say: only iOS and
-// iPadOS report it. Poll it, for example once a second, to log how a
-// camera delivers its frames. It is diagnostic; see CaptureInfo.
+// before its first frame, from Pause or Stop until Play, after Play or
+// Reconfigure until a frame of the new run arrives, and where the backend
+// cannot say: only iOS and iPadOS, and the synthetic camera, report it.
+// After a failure it keeps the last frame's numbers, until Reconfigure.
+// Poll it, for example once a second, to log how a camera delivers its
+// frames; like State, it never waits for a command. It is diagnostic; see
+// CaptureInfo.
 func (s *Session) CaptureInfo() (CaptureInfo, bool) {
-	if s.signals == nil {
+	if s.signals == nil || s.stopped.Load() {
 		return CaptureInfo{}, false
 	}
 	if p := s.signals.capture.Load(); p != nil {
@@ -105,7 +116,7 @@ func (f *avFrames) captureInfo() (CaptureInfo, bool) { return f.info, f.informed
 func (f *avFrames) inform(l avLayout, turns int, source turnSource) {
 	pixels := f.info.PixelFormat
 	if !f.informed || l.format != f.infoFormat {
-		pixels = strings.Trim(fourCC(l.format), "'")
+		pixels = fourCCText(l.format)
 	}
 	f.info = CaptureInfo{
 		Buffer: image.Pt(l.width, l.height), PixelFormat: pixels, ConnectionRotation: l.rotation,
