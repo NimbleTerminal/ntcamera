@@ -88,7 +88,7 @@ func (s *Session) deliver(f ntmediabox.Frame) {
 		mirrorRGBA(f.Image)
 	}
 	if keep && !s.stopped.Load() {
-		s.frames.put(f, s.onFrame != nil)
+		s.frames.put(f, s.onFrame != nil, &s.stopped)
 	}
 	if s.onFrame != nil {
 		s.onFrame(f)
@@ -114,10 +114,16 @@ type frameSlot struct {
 }
 
 // put keeps f as the newest frame: the picture itself, which no one else
-// holds, or with copied a copy of it in the slot's own memory.
-func (k *frameSlot) put(f ntmediabox.Frame, copied bool) {
+// holds, or with copied a copy of it in the slot's own memory. It keeps
+// nothing once stopped is set. Pause and Stop set it before they drop the
+// unread frame under the same lock, so a frame that races them is either
+// dropped or never kept.
+func (k *frameSlot) put(f ntmediabox.Frame, copied bool, stopped *atomic.Bool) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	if stopped.Load() {
+		return
+	}
 	img := f.Image
 	if copied {
 		if n := len(img.Pix); cap(k.own.Pix) >= n {
