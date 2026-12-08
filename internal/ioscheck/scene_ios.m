@@ -182,9 +182,11 @@ static NSString *fourCharacters(FourCharCode code) {
 // against its camera's active format, in numbers: the format's size and
 // pixel format, the width and height the output says it delivers (its
 // videoSettings report them), and on iOS 26 and later the format's dynamic
-// aspect ratios and the camera's dynamic dimensions, which set the size of
-// the buffers when the format has any. With the connection's rotation,
-// these tell a buffer of another size from one the connection turned.
+// aspect ratios, the one the camera is using (the first listed, by Apple's
+// header, since ntcamera never sets one) and the camera's dynamic
+// dimensions, which set the size of the buffers when the format has any.
+// With the connection's rotation, these tell a buffer of another size from
+// one the connection turned.
 static void recordOutput(AVCaptureSession *session, AVCaptureVideoDataOutput *output) {
     AVCaptureDevice *device = nil;
     for (AVCaptureInput *input in session.inputs) {
@@ -204,8 +206,10 @@ static void recordOutput(AVCaptureSession *session, AVCaptureVideoDataOutput *ou
     NSString *dynamic = @"no dynamic aspect ratios before iOS 26";
     if (@available(iOS 26.0, *)) {
         CMVideoDimensions d = device.dynamicDimensions;
-        dynamic = [NSString stringWithFormat:@"%lu dynamic aspect ratios, dynamic dimensions %dx%d",
-                   (unsigned long)device.activeFormat.supportedDynamicAspectRatios.count, d.width, d.height];
+        NSArray<AVCaptureAspectRatio> *ratios = device.activeFormat.supportedDynamicAspectRatios;
+        dynamic = [NSString stringWithFormat:@"%lu dynamic aspect ratios [%@], current %@, dynamic dimensions %dx%d",
+                   (unsigned long)ratios.count, [ratios componentsJoinedByString:@" "],
+                   device.dynamicAspectRatio ?: @"none", d.width, d.height];
     }
     NSString *text = [NSString stringWithFormat:@"video output: format %dx%d in %@, output settings %ldx%ld in %@, %@, Center Stage enabled %d and active %d",
                       size.width, size.height, fourCharacters(CMFormatDescriptionGetMediaSubType(format)),
