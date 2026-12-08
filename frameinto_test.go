@@ -199,6 +199,20 @@ func TestFrameIntoNeverWritesOutsideThePicture(t *testing.T) {
 	cam.steps <- 2
 	frameInto(t, s, band)
 	untouched("the band's parent", parent.Pix, 7)
+	// A band of whole rows at the bottom of its parent: packed in stride,
+	// with exactly its own rows in its length, but bounds that do not
+	// start at the origin.
+	bottom := parent.SubImage(image.Rect(0, 6, 8, 8)).(*image.RGBA)
+	cam.steps <- 5
+	frameInto(t, s, bottom)
+	if bottom.Rect != image.Rect(0, 0, 4, 2) || len(bottom.Pix) != 32 {
+		t.Fatalf("into a bottom band: %v, %d bytes", bottom.Rect, len(bottom.Pix))
+	}
+	untouched("the bottom band's parent", parent.Pix, 7)
+	square := image.NewRGBA(image.Rect(0, 0, 4, 4))
+	cam.steps <- 6
+	frameInto(t, s, square.SubImage(image.Rect(0, 2, 4, 4)).(*image.RGBA))
+	untouched("a 4×4 picture under its bottom half", square.Pix, 0)
 	buf := make([]byte, 64)
 	for i := range buf {
 		buf[i] = 0xAB

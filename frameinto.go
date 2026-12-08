@@ -21,12 +21,18 @@ import (
 // io.EOF, and once the session has failed its Failure. A nil dst is an
 // error.
 //
-// It reuses dst's pixel memory only when dst owns it as packed rows that
-// cover exactly its bounds, as image.NewRGBA makes them (Stride is four
-// bytes times the width and len(Pix) is Stride times the height), and the
-// frame is no larger than dst. It never writes past len(dst.Pix).
-// Otherwise, as for a SubImage, whose memory belongs to its parent, it
-// gives dst new memory and leaves the old memory untouched. Either way it
+// It reuses dst's pixel memory only when dst looks as image.NewRGBA makes
+// a picture: bounds that start at the origin, and packed rows that cover
+// exactly those bounds (Stride is four bytes times the width and len(Pix)
+// is Stride times the height); and only when the frame is no larger than
+// dst. It never writes past len(dst.Pix). Otherwise, as for a SubImage
+// cut from inside or at the bottom of its parent, whose memory belongs to
+// the parent, it gives dst new memory and leaves the old memory untouched.
+// Go cannot tell whether a slice's memory is shared, so a picture that
+// passes the check and still shares it is written through: a full-width
+// bottom band whose bounds start at the origin, cut from a picture whose
+// bounds start above it, or a picture built by hand over shared memory.
+// Either way it
 // sets dst's bounds to the frame's size, from the origin, and its stride
 // to four bytes a pixel, so dst follows the frame's size, which can change
 // from one frame to the next (with Upright when the interface turns, after
@@ -167,7 +173,7 @@ func copyFrame(dst, src *image.RGBA) {
 	w, h := src.Rect.Dx(), src.Rect.Dy()
 	n := 4 * w * h
 	var pix []byte
-	if dst.Stride == 4*dst.Rect.Dx() && len(dst.Pix) == dst.Stride*dst.Rect.Dy() && n <= len(dst.Pix) {
+	if dst.Rect.Min == (image.Point{}) && dst.Stride == 4*dst.Rect.Dx() && len(dst.Pix) == dst.Stride*dst.Rect.Dy() && n <= len(dst.Pix) {
 		pix = dst.Pix[:n]
 	} else {
 		pix = make([]byte, n)

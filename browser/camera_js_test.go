@@ -979,13 +979,28 @@ func TestFrameIntoNeverWritesOutsideThePicture(t *testing.T) {
 		t.Fatalf("into a band: %v, %v", ok, err)
 	}
 	untouched("the band's parent", parent.Pix, 7)
+	// A band of whole rows at the bottom of its parent: packed in stride,
+	// with exactly its own rows in its length, but bounds that do not
+	// start at the origin.
+	bottom := parent.SubImage(image.Rect(0, 6, 8, 8)).(*image.RGBA)
+	present(3)
+	if ok, err := c.FrameInto(bottom); !ok || err != nil || bottom.Rect != image.Rect(0, 0, 4, 2) || len(bottom.Pix) != 32 {
+		t.Fatalf("into a bottom band: %v, %v, %v, %d bytes", ok, err, bottom.Rect, len(bottom.Pix))
+	}
+	untouched("the bottom band's parent", parent.Pix, 7)
+	square := image.NewRGBA(image.Rect(0, 0, 4, 4))
+	present(4)
+	if ok, err := c.FrameInto(square.SubImage(image.Rect(0, 2, 4, 4)).(*image.RGBA)); !ok || err != nil {
+		t.Fatalf("into a 4×4 picture's bottom half: %v, %v", ok, err)
+	}
+	untouched("a 4×4 picture under its bottom half", square.Pix, 0)
 	// A slice whose capacity runs past its length.
 	buf := make([]byte, 64)
 	for i := range buf {
 		buf[i] = 0xAB
 	}
 	short := &image.RGBA{Pix: buf[:4:64], Stride: 4, Rect: image.Rect(0, 0, 1, 1)}
-	present(3)
+	present(5)
 	if ok, err := c.FrameInto(short); !ok || err != nil || len(short.Pix) != 32 {
 		t.Fatalf("into a short slice: %v, %v, %d bytes", ok, err, len(short.Pix))
 	}
@@ -993,7 +1008,7 @@ func TestFrameIntoNeverWritesOutsideThePicture(t *testing.T) {
 	// A packed picture larger than the frame is reused, within its length.
 	big := image.NewRGBA(image.Rect(0, 0, 4, 4))
 	memory := &big.Pix[0]
-	present(4)
+	present(6)
 	if ok, err := c.FrameInto(big); !ok || err != nil || &big.Pix[0] != memory || len(big.Pix) != 32 || big.Rect != image.Rect(0, 0, 4, 2) {
 		t.Fatalf("into a larger packed picture: %v, %v, same memory %v, %d bytes, %v", ok, err, &big.Pix[0] == memory, len(big.Pix), big.Rect)
 	}
