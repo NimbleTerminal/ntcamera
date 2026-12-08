@@ -173,10 +173,10 @@ type SessionOptions struct {
 	// been tried. CaptureInfo's TurnSource says which rule turned a frame.
 	// A front or back camera's frame is usually portrait in a portrait
 	// interface and landscape in a landscape one, and its size can change
-	// when the interface turns. An external
-	// camera's frames are left as the camera gives them. Other platforms
-	// deliver frames as the camera gives them, which for a desktop camera
-	// is upright. Upright does not mirror.
+	// when the interface turns. An external camera's frames are left as
+	// the camera gives them. Other platforms deliver frames as the camera
+	// gives them, which for a desktop camera is upright. Upright does not
+	// mirror.
 	Upright bool
 	// Mirror flips every frame left to right, after Upright turns it, as a
 	// mirror shows a face. Set it for a camera whose Device.Position is
