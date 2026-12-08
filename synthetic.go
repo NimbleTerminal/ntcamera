@@ -55,9 +55,10 @@ func StartSyntheticSession(mode Mode, opts SessionOptions, onStatus func(ntmedia
 // reports when the system interrupts the camera, when the interruption
 // ends, and when capture fails, through the same calls and statuses, so a
 // program can test how it handles each where there is no camera. Nothing
-// else interrupts or fails it. Its calls are safe from any goroutine, and
-// the session notices each within a thirtieth of a second, as it would a
-// camera's.
+// else interrupts or fails it. Its calls are safe from any goroutine. As
+// for a camera, the session reads an interruption, or its end, within a
+// tick of the backend, a thirtieth of a second, and a failure within two:
+// the backend notices it on one tick and reports it on the next.
 type SyntheticCamera struct {
 	cam *syntheticCamera
 }
