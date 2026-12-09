@@ -45,13 +45,17 @@ import (
 // passes the check and still shares it is written through: a full-width
 // bottom band whose bounds start at the origin, cut from a picture whose
 // bounds start above it, or a picture built by hand over shared memory.
-// Either way it
-// sets dst's bounds to the frame's size, from the origin, and its stride
-// to four bytes a pixel, so dst follows the frame's size, which can change
-// from one frame to the next (with Upright when the interface turns, after
-// Resize, or as a camera's buffers change): a frame the same size as the
+// Either way it sets dst's bounds to the frame's size, from the origin,
+// its stride to four bytes a pixel and its length to the frame's, and
+// writes every pixel inside those bounds, so dst follows the frame's size,
+// which can change from one frame to the next (with Upright when the
+// interface turns, after Resize, or as a camera's buffers change) with no
+// row of an earlier shape left inside it: a frame the same size as the
 // last reuses the memory, and a larger one after a smaller one takes new
-// memory. FrameInto then allocates nothing for a frame that fits.
+// memory. The bytes between a smaller frame's length and dst's old length
+// keep what they held, so read dst through its bounds, not through a slice
+// kept from before the call. FrameInto then allocates nothing for a frame
+// that fits.
 //
 // The session keeps frames for FrameInto from its first call on, so the
 // first call returns false, and a session that never calls it keeps

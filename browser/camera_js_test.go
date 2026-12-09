@@ -1,8 +1,10 @@
 package browser
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"image"
 	"io"
 	"slices"
@@ -1038,6 +1040,78 @@ func tapFromTheEventLoop(t *testing.T, handler func(), check string) js.Value {
 		t.Fatal("the tap never ran")
 	}
 	return js.Global().Get("ntcameraAfterTap")
+}
+
+// The picture can change shape from one frame to the next, as a phone's
+// does when it turns. Frame gives each frame at its own size, and
+// FrameInto follows it into a picture sized for the frame before: every
+// pixel inside the picture's new bounds is the new frame's, nothing is
+// written past the new length nor past the picture's own, and a frame
+// larger than the picture's length takes new memory and leaves the old as
+// it was. The mock's pixel at (x, y) is red x and green y.
+func TestFramesThatChangeShape(t *testing.T) {
+	c, mock := openWith(t, true, Options{DeviceID: "selected", Width: 8, Height: 8, Mirror: MirrorOff})
+	mock.Set("picture", true)
+	video := mock.Get("video")
+	presented := 1
+	present := func() {
+		presented++
+		mock.Call("present", metadata(map[string]any{"presentedFrames": presented}))
+	}
+	shaped := func(what string, img *image.RGBA, size image.Point) {
+		t.Helper()
+		if img.Rect != (image.Rectangle{Max: size}) || img.Stride != 4*size.X || len(img.Pix) != 4*size.X*size.Y {
+			t.Fatalf("%s: %v with stride %d and %d bytes, want %v packed", what, img.Rect, img.Stride, len(img.Pix), size)
+		}
+		for y := range size.Y {
+			for x := range size.X {
+				if p := img.RGBAAt(x, y); int(p.R) != x || int(p.G) != y {
+					t.Fatalf("%s: pixel (%d, %d) is %v", what, x, y, p)
+				}
+			}
+		}
+	}
+	// A picture sized for the first shape, 8×4, whose memory runs past its
+	// length into bytes it does not own.
+	buf := make([]byte, 4*8*4+64)
+	for i := range buf {
+		buf[i] = 0xEE
+	}
+	dst := &image.RGBA{Pix: buf[: 4*8*4 : len(buf)], Stride: 4 * 8, Rect: image.Rect(0, 0, 8, 4)}
+	for _, size := range []image.Point{{8, 4}, {4, 8}, {8, 2}, {2, 2}, {6, 6}, {8, 8}, {1, 1}} {
+		video.Set("videoWidth", size.X)
+		video.Set("videoHeight", size.Y)
+		present()
+		memory := dst.Pix[:cap(dst.Pix)]
+		before := append([]byte(nil), memory...)
+		length, n := len(dst.Pix), 4*size.X*size.Y
+		what := fmt.Sprintf("%v into a picture of %d bytes", size, length)
+		if ok, err := c.FrameInto(dst); !ok || err != nil {
+			t.Fatalf("%s: %v, %v", what, ok, err)
+		}
+		shaped(what, dst, size)
+		if n <= length {
+			if &dst.Pix[0] != &memory[0] {
+				t.Fatalf("%s: new memory for a frame that fits", what)
+			}
+			if !bytes.Equal(memory[n:], before[n:]) {
+				t.Fatalf("%s: bytes past the frame's %d changed", what, n)
+			}
+		} else if &dst.Pix[0] == &memory[0] || !bytes.Equal(memory, before) {
+			t.Fatalf("%s: a frame larger than the picture's length reused or changed its memory", what)
+		}
+		for j, b := range buf[4*8*4:] {
+			if b != 0xEE {
+				t.Fatalf("%s: byte %d past the first picture's length changed", what, j)
+			}
+		}
+		present()
+		img, err := c.Frame()
+		if img == nil || err != nil {
+			t.Fatalf("Frame at %v: %v, %v", size, img, err)
+		}
+		shaped(fmt.Sprintf("Frame at %v", size), img, size)
+	}
 }
 
 // In Go's wasm runtime, a goroutine started from a js.FuncOf handler runs

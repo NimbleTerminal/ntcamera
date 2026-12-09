@@ -1,8 +1,11 @@
 package ntcamera
 
 import (
+	"bytes"
 	"errors"
+	"fmt"
 	"image"
+	"image/color"
 	"io"
 	"runtime"
 	"sync"
@@ -444,6 +447,121 @@ func checkLateFrame(t *testing.T, helper func(capture) helperFunc, slowCallback 
 	filled(t, &dst, 4)
 	if f := receive(t, arrived); f.Image.Pix[0] != 4 || f.Gen != s.Gen() || f.Gen == before {
 		t.Fatalf("after Play the callback got frame %d of generation %d; want frame 4 of generation %d, not %d", f.Image.Pix[0], f.Gen, s.Gen(), before)
+	}
+}
+
+// shapeCamera gives a frame only when the test sends it a size, as
+// stepCamera does, at that size within the box: the size changes from one
+// frame to the next with no command, as a camera's buffers can. Its k-th
+// frame's pixel at (x, y) is red k, green x and blue y, opaque.
+type shapeCamera struct {
+	testCapture
+	steps chan image.Point
+	n     byte
+}
+
+func (c *shapeCamera) Frame(int, int) ([]byte, int, int, error) {
+	select {
+	case size := <-c.steps:
+		c.n++
+		pix := make([]byte, 4*size.X*size.Y)
+		for y := range size.Y {
+			for x := range size.X {
+				i := 4 * (y*size.X + x)
+				pix[i], pix[i+1], pix[i+2], pix[i+3] = c.n, byte(x), byte(y), 255
+			}
+		}
+		return pix, size.X, size.Y, nil
+	default:
+		return nil, 0, 0, nil
+	}
+}
+
+// shapedLike checks that img is frame k of shapeCamera at size, mirrored
+// or not, in every pixel inside its bounds.
+func shapedLike(t *testing.T, what string, img *image.RGBA, k byte, size image.Point, mirrored bool) {
+	t.Helper()
+	if img.Rect != (image.Rectangle{Max: size}) || img.Stride != 4*size.X || len(img.Pix) != 4*size.X*size.Y {
+		t.Fatalf("%s: %v with stride %d and %d bytes, want %v packed", what, img.Rect, img.Stride, len(img.Pix), size)
+	}
+	for y := range size.Y {
+		for x := range size.X {
+			sx := x
+			if mirrored {
+				sx = size.X - 1 - x
+			}
+			if got, want := img.RGBAAt(x, y), (color.RGBA{k, byte(sx), byte(y), 255}); got != want {
+				t.Fatalf("%s: pixel (%d, %d) is %v, want %v", what, x, y, got, want)
+			}
+		}
+	}
+}
+
+// A backend can deliver frames whose size changes from one to the next
+// within the box, with no command, as a camera's buffers can when their
+// shape changes. The frame callback gets each at its own size, and
+// FrameInto follows it into a picture sized for the frame before: every
+// pixel inside the picture's new bounds is the new frame's, nothing is
+// written past the new length (neither the old frame's rows there nor
+// past the picture's length), and a frame larger than the picture's length
+// takes new memory and leaves the old as it was. With and without a
+// callback, and mirrored or not.
+func TestFramesThatChangeShapeMidSession(t *testing.T) {
+	sizes := []image.Point{{6, 4}, {6, 2}, {3, 4}, {2, 2}, {4, 4}, {6, 4}, {1, 1}, {4, 1}, {1, 4}}
+	for _, callback := range []bool{false, true} {
+		for _, mirror := range []bool{false, true} {
+			t.Run(fmt.Sprintf("callback %v, mirror %v", callback, mirror), func(t *testing.T) {
+				cam := &shapeCamera{steps: make(chan image.Point, 1)}
+				arrived := make(chan ntmediabox.Frame, 8)
+				var onFrame func(ntmediabox.Frame)
+				if callback {
+					onFrame = func(f ntmediabox.Frame) { arrived <- f }
+				}
+				s, statuses := pipeSessionWith(t, cam, Mode{"video0", "YUYV", 640, 480}, SessionOptions{Output: image.Pt(6, 4), Mirror: mirror}, onFrame)
+				waitFor(t, statuses, ntmediabox.Playing)
+				// A picture sized for the first shape, whose memory runs
+				// past its length into bytes it does not own.
+				buf := make([]byte, 4*6*4+64)
+				for i := range buf {
+					buf[i] = 0xEE
+				}
+				dst := &image.RGBA{Pix: buf[: 4*6*4 : len(buf)], Stride: 4 * 6, Rect: image.Rect(0, 0, 6, 4)}
+				s.FrameInto(dst) // from here the session keeps frames
+				for i, size := range sizes {
+					k := byte(i + 1)
+					memory := dst.Pix[:cap(dst.Pix)]
+					before := append([]byte(nil), memory...)
+					length, n := len(dst.Pix), 4*size.X*size.Y
+					cam.steps <- size
+					frameInto(t, s, dst)
+					what := fmt.Sprintf("frame %d, %v, into a picture of %d bytes", k, size, length)
+					shapedLike(t, what, dst, k, size, mirror)
+					if n <= length {
+						if &dst.Pix[0] != &memory[0] {
+							t.Fatalf("%s: new memory for a frame that fits", what)
+						}
+						if !bytes.Equal(memory[n:], before[n:]) {
+							t.Fatalf("%s: bytes past the frame's %d changed", what, n)
+						}
+					} else {
+						if &dst.Pix[0] == &memory[0] {
+							t.Fatalf("%s: a frame larger than the picture's length reused its memory", what)
+						}
+						if !bytes.Equal(memory, before) {
+							t.Fatalf("%s: the old memory changed", what)
+						}
+					}
+					for j, b := range buf[4*6*4:] {
+						if b != 0xEE {
+							t.Fatalf("%s: byte %d past the first picture's length changed", what, j)
+						}
+					}
+					if callback {
+						shapedLike(t, what+", at the callback", receive(t, arrived).Image, k, size, mirror)
+					}
+				}
+			})
+		}
 	}
 }
 
