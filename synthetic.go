@@ -1,11 +1,14 @@
 package ntcamera
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"image"
+	"io"
 	"net"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"unicode/utf8"
 
@@ -56,13 +59,14 @@ func StartSyntheticSession(mode Mode, opts SessionOptions, onStatus func(ntmedia
 // started. Its calls make that session report what a camera's session
 // reports when the system interrupts the camera, when the interruption
 // ends, and when capture fails, through the same calls and statuses, so a
-// program can test how it handles each where there is no camera. Nothing
-// else interrupts or fails it. Its calls are safe from any goroutine. As
-// for a camera, the session reads an interruption, or its end, within a
-// tick of the backend, a thirtieth of a second, and a failure within two:
-// the backend notices it on one tick and reports it on the next. On a nil
-// SyntheticCamera, which Synthetic returns for a session on a camera, its
-// calls do nothing.
+// program can test how it handles each where there is no camera. HoldFrame
+// makes a frame late, as a program that reads frames slowly makes them.
+// Nothing else interrupts, fails or holds it. Its calls are safe from any
+// goroutine. As for a camera, the session reads an interruption, or its
+// end, within a tick of the backend, a thirtieth of a second, and a
+// failure within two: the backend notices it on one tick and reports it on
+// the next. On a nil SyntheticCamera, which Synthetic returns for a
+// session on a camera, its calls do nothing.
 type SyntheticCamera struct {
 	cam *syntheticCamera
 }
@@ -138,6 +142,41 @@ func (c *SyntheticCamera) Fail(err error) {
 	c.cam.fault.Store(&failure)
 }
 
+// HoldFrame holds the camera's next frame on its way to the session, so a
+// program can test what it does with a frame that comes late: the camera
+// takes the frame, which carries the generation in force and the next
+// count on its strip, and the backend keeps it, sending nothing and
+// handling no command, until release is called. Commands sent meanwhile
+// are read ahead and return as usual, and the backend handles them, in
+// order, once the frame has gone; a program that sends more than a
+// handful waits, as for a backend that has stopped reading. A frame held
+// across Pause and Play is one the camera took before the Pause that
+// reaches the session after the Play, as when a frame callback is slow.
+//
+// HoldFrame returns once the camera has taken that frame, which a playing
+// camera that is not interrupted does within a tick. If ctx ends first,
+// as it will while the camera is off, it returns ctx's error and holds
+// nothing. One frame is held at a time: while one is held or awaited it
+// returns an error. The first call of release lets the frame go and later
+// ones do nothing. Close lets a held frame go and returns without waiting
+// for it, and after Close HoldFrame returns io.EOF. On a nil
+// SyntheticCamera it holds nothing, returns an error, and its release does
+// nothing.
+func (c *SyntheticCamera) HoldFrame(ctx context.Context) (release func(), err error) {
+	if c == nil {
+		return func() {}, errors.New("ntcamera: not a synthetic session, so no frame to hold")
+	}
+	return c.cam.holdNext(ctx)
+}
+
+// end lets go of a held frame as the session closes, so Close need not
+// wait for the program to let it go. It does nothing on a nil camera.
+func (c *SyntheticCamera) end() {
+	if c != nil {
+		c.cam.end()
+	}
+}
+
 // protocolText is s as a status's error can carry it whole: valid UTF-8,
 // with control characters and the Unicode line, paragraph and direction
 // controls that ntmediabox strips each replaced by a space, and no longer
@@ -194,6 +233,96 @@ type syntheticCamera struct {
 	// fault is a failure the program set, which the next frame or
 	// liveness check takes while the camera plays.
 	fault atomic.Pointer[error]
+
+	// holdMu guards hold and ended. hold is the frame the program asked
+	// to hold (SyntheticCamera.HoldFrame), awaited or held, and ended says
+	// the session has closed, after which nothing is held.
+	holdMu sync.Mutex
+	hold   *frameHold
+	ended  bool
+}
+
+// frameHold is a frame the program asked the synthetic camera to hold.
+type frameHold struct {
+	held    bool          // the frame is taken and held; guarded by holdMu
+	taken   chan struct{} // closed once it is held, or the hold ends unheld
+	release chan struct{} // closed to let it go
+	once    sync.Once
+}
+
+// let lets the held frame go. Only its first call does anything.
+func (h *frameHold) let() { h.once.Do(func() { close(h.release) }) }
+
+// holdNext asks for the next frame to be held and waits for it to be
+// taken, as HoldFrame describes.
+func (c *syntheticCamera) holdNext(ctx context.Context) (func(), error) {
+	c.holdMu.Lock()
+	switch {
+	case c.ended:
+		c.holdMu.Unlock()
+		return func() {}, io.EOF
+	case c.hold != nil:
+		c.holdMu.Unlock()
+		return func() {}, errors.New("ntcamera: the synthetic camera already holds a frame")
+	}
+	h := &frameHold{taken: make(chan struct{}), release: make(chan struct{})}
+	c.hold = h
+	c.holdMu.Unlock()
+	select {
+	case <-h.taken:
+	case <-ctx.Done():
+	}
+	c.holdMu.Lock()
+	defer c.holdMu.Unlock()
+	// A frame taken as ctx ended is held all the same, so it is returned.
+	if h.held {
+		return h.let, nil
+	}
+	if c.hold == h {
+		c.hold = nil
+	}
+	if c.ended {
+		return func() {}, io.EOF
+	}
+	return func() {}, ctx.Err()
+}
+
+// holdFrame keeps the frame just taken, if the program asked to hold one,
+// until the program or the session's end lets it go. Serve calls it from
+// Frame, so the backend sends nothing and handles no command meanwhile.
+func (c *syntheticCamera) holdFrame() {
+	c.holdMu.Lock()
+	h := c.hold
+	if h == nil || h.held || c.ended {
+		c.holdMu.Unlock()
+		return
+	}
+	h.held = true
+	close(h.taken)
+	c.holdMu.Unlock()
+	<-h.release
+	c.holdMu.Lock()
+	if c.hold == h {
+		c.hold = nil
+	}
+	c.holdMu.Unlock()
+}
+
+// end lets go of a held frame, wakes a HoldFrame still waiting for one,
+// and holds nothing after, as the session closes.
+func (c *syntheticCamera) end() {
+	c.holdMu.Lock()
+	defer c.holdMu.Unlock()
+	c.ended = true
+	h := c.hold
+	if h == nil {
+		return
+	}
+	h.let()
+	if !h.held {
+		c.hold = nil
+		close(h.taken)
+	}
 }
 
 // interruption reports what the program set. Serve asks it only while the
@@ -261,6 +390,7 @@ func (c *syntheticCamera) Frame(boxW, boxH int) ([]byte, int, int, error) {
 	c.frames++
 	c.delivered = true
 	drawMoving(pix, w, h, c.frames)
+	c.holdFrame()
 	return pix, w, h, nil
 }
 

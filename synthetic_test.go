@@ -1,10 +1,12 @@
 package ntcamera
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"image"
 	"image/color"
+	"io"
 	"runtime"
 	"strings"
 	"sync/atomic"
@@ -530,6 +532,76 @@ func TestSyntheticFailureUnderARateCap(t *testing.T) {
 	}
 	if waited := time.Since(start); waited > time.Second {
 		t.Fatalf("failure noticed after %v", waited)
+	}
+}
+
+// HoldFrame holds the synthetic camera's next frame on its way: nothing
+// arrives while it is held, and once let go it arrives with the count and
+// the generation it was taken with. One frame is held at a time. A hold
+// asked for while the camera is off ends with its context, holding
+// nothing; a nil camera holds nothing; and Close does not wait for a held
+// frame.
+func TestSyntheticHoldFrame(t *testing.T) {
+	s, frames, statuses := syntheticFrames(t, SessionOptions{})
+	waitFor(t, statuses, ntmediabox.Playing)
+	receive(t, frames)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	release, err := s.Synthetic().HoldFrame(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The backend waits inside the held frame, so reading its count here
+	// races with nothing.
+	held := s.synthetic.cam.frames
+	gen := s.Gen()
+	if _, err := s.Synthetic().HoldFrame(ctx); err == nil {
+		t.Fatal("a second frame held while one is")
+	}
+	noFrames(t, frames, "while a frame is held")
+	release()
+	if f := receive(t, frames); syntheticCount(f.Image) != held || f.Gen != gen {
+		t.Fatalf("after release: frame %d of generation %d, want the held frame %d of generation %d", syntheticCount(f.Image), f.Gen, held, gen)
+	}
+	release() // a second release does nothing
+	receive(t, frames)
+	if err := s.Pause(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, statuses, ntmediabox.Paused)
+	short, stop := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer stop()
+	if _, err := s.Synthetic().HoldFrame(short); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("a hold while paused: %v", err)
+	}
+	if err := s.Play(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, statuses, ntmediabox.Playing)
+	for range 3 {
+		receive(t, frames) // the hold that timed out holds nothing
+	}
+	var none *SyntheticCamera
+	if release, err := none.HoldFrame(ctx); err == nil {
+		t.Fatal("a nil synthetic camera held a frame")
+	} else {
+		release()
+	}
+	if _, err := s.Synthetic().HoldFrame(ctx); err != nil {
+		t.Fatal(err)
+	}
+	closed := make(chan error, 1)
+	go func() { closed <- s.Close() }()
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Close waited for the held frame")
+	}
+	if _, err := s.Synthetic().HoldFrame(ctx); !errors.Is(err, io.EOF) {
+		t.Fatalf("a hold after Close: %v", err)
 	}
 }
 

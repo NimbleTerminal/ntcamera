@@ -377,9 +377,12 @@ func (s *Session) Dead() <-chan struct{} { return s.client.Dead() }
 // Err returns the reason for a terminated connection.
 func (s *Session) Err() error { return s.client.Err() }
 
-// Close releases the device and reaps the worker.
+// Close releases the device and reaps the worker. A frame the synthetic
+// camera holds (SyntheticCamera.HoldFrame) is let go first, so Close does
+// not wait for it.
 func (s *Session) Close() error {
 	s.frames.close()
+	s.synthetic.end()
 	return s.client.Close()
 }
 
