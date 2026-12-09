@@ -146,35 +146,34 @@ func (c *SyntheticCamera) Fail(err error) {
 // program can test what it does with a frame that comes late: the camera
 // takes the frame, which carries the generation in force and the next
 // count on its strip, and the backend keeps it, sending nothing and
-// handling no command, until release is called. Commands sent meanwhile
-// are read ahead and return as usual, and the backend handles them, in
-// order, once the frame has gone; a program that sends more than a
-// handful waits, as for a backend that has stopped reading. A frame held
-// across Pause and Play is one the camera took before the Pause that
-// reaches the session after the Play, as when a frame callback is slow.
+// handling no command, until release is called. A frame held across Pause
+// and Play is one the camera took before the Pause that reaches the
+// session after the Play, as when a frame callback is slow.
+//
+// Commands sent meanwhile return as usual while the backend reads them
+// ahead, and it handles them, in order, once the frame has gone. It reads
+// about 17 ahead (ntmediabox's queue of 16, and one waiting to join it).
+// The next command waits, as for a backend that has stopped reading,
+// until release, until Close, or until ntmediabox's write timeout of five
+// seconds ends the connection: the session then dies with that error, and
+// the end of the connection lets the frame go.
 //
 // HoldFrame returns once the camera has taken that frame, which a playing
-// camera that is not interrupted does within a tick. If ctx ends first,
-// as it will while the camera is off, it returns ctx's error and holds
-// nothing. One frame is held at a time: while one is held or awaited it
-// returns an error. The first call of release lets the frame go and later
-// ones do nothing. Close lets a held frame go and returns without waiting
-// for it, and after Close HoldFrame returns io.EOF. On a nil
-// SyntheticCamera it holds nothing, returns an error, and its release does
-// nothing.
+// camera that is not interrupted does at its next tick, or under
+// MaxFrameRate at the next tick the cap lets a frame through, up to one
+// interval of the cap later. If ctx ends first, as it will while the
+// camera is off, it returns ctx's error and holds nothing. One frame is
+// held at a time: while one is held or awaited it returns an error. The
+// first call of release lets the frame go and later ones do nothing. Close
+// lets a held frame go and returns without waiting for release, and after
+// Close, or any other end of the connection, HoldFrame returns io.EOF. On
+// a nil SyntheticCamera it holds nothing, returns an error, and its
+// release does nothing.
 func (c *SyntheticCamera) HoldFrame(ctx context.Context) (release func(), err error) {
 	if c == nil {
 		return func() {}, errors.New("ntcamera: not a synthetic session, so no frame to hold")
 	}
 	return c.cam.holdNext(ctx)
-}
-
-// end lets go of a held frame as the session closes, so Close need not
-// wait for the program to let it go. It does nothing on a nil camera.
-func (c *SyntheticCamera) end() {
-	if c != nil {
-		c.cam.end()
-	}
 }
 
 // protocolText is s as a status's error can carry it whole: valid UTF-8,
@@ -203,8 +202,10 @@ func protocolText(s string) string {
 }
 
 // startInProcess serves cam in the host's process over an in-memory
-// connection, as a worker serves a camera over a socket. Closing the client
-// returns once the backend has finished.
+// connection, as a worker serves a camera over a socket. When the
+// connection ends, by Close or because a write timed out or failed, a
+// camera that can hold a frame (the synthetic camera's HoldFrame) lets it
+// go, and then the end waits until the backend has finished.
 func startInProcess(device string, cam capture, opts captureOptions, onStatus func(ntmediabox.Status), onFrame func(ntmediabox.Frame)) *ntmediabox.Client {
 	host, backend := net.Pipe()
 	done := make(chan struct{})
@@ -213,7 +214,18 @@ func startInProcess(device string, cam capture, opts captureOptions, onStatus fu
 		defer backend.Close()
 		_ = serveWith(backend, device, cam, opts)
 	}()
-	return ntmediabox.NewClientWithKill(host, onStatus, onFrame, func() { <-done })
+	return ntmediabox.NewClientWithKill(host, onStatus, onFrame, func() {
+		if h, ok := cam.(holder); ok {
+			h.end()
+		}
+		<-done
+	})
+}
+
+// holder is a camera that can hold a frame on its way, which it lets go,
+// holding none after, when its connection ends.
+type holder interface {
+	end()
 }
 
 // syntheticCamera draws the synthetic camera's frames. Serve calls it from

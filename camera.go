@@ -382,7 +382,9 @@ func (s *Session) latest() (ntmediabox.Status, bool) {
 // Gen identifies the latest request. The start, each Reconfigure and Stop,
 // and each Play that turns the camera on again start a new generation;
 // Pause and a Play on a playing session keep it. Frames and statuses carry
-// the generation they belong to.
+// the generation they belong to. Compare a frame's Gen with Gen when the
+// frame is used: a program that saves Gen once and keeps only frames of
+// that generation drops every frame after its first Pause and Play.
 func (s *Session) Gen() uint64 { return s.client.Gen() }
 
 // Dead closes when the helper connection ends.
@@ -392,11 +394,10 @@ func (s *Session) Dead() <-chan struct{} { return s.client.Dead() }
 func (s *Session) Err() error { return s.client.Err() }
 
 // Close releases the device and reaps the worker. A frame the synthetic
-// camera holds (SyntheticCamera.HoldFrame) is let go first, so Close does
-// not wait for it.
+// camera holds (SyntheticCamera.HoldFrame) is let go as the connection
+// ends, so Close does not wait for it.
 func (s *Session) Close() error {
 	s.frames.close()
-	s.synthetic.end()
 	return s.client.Close()
 }
 

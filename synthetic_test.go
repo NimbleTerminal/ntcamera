@@ -606,6 +606,54 @@ func TestSyntheticHoldFrame(t *testing.T) {
 	}
 }
 
+// With a frame held, a program that sends more commands than the backend
+// reads ahead waits, as for a backend that has stopped reading, until the
+// connection's write times out. The connection then ends, and its end lets
+// the held frame go, so the session dies rather than hanging. It takes the
+// five seconds of ntmediabox's write timeout, so it runs beside the rest.
+func TestSyntheticHeldFrameEndsWithTheConnection(t *testing.T) {
+	t.Parallel()
+	s, _, statuses := syntheticFrames(t, SessionOptions{})
+	waitFor(t, statuses, ntmediabox.Playing)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	release, err := s.Synthetic().HoldFrame(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	sent := make(chan error, 1)
+	go func() {
+		for i := range 40 {
+			call := s.Pause
+			if i%2 == 1 {
+				call = s.Play
+			}
+			if err := call(); err != nil {
+				sent <- err
+				return
+			}
+		}
+		sent <- nil
+	}()
+	select {
+	case err := <-sent:
+		if err == nil {
+			t.Fatal("40 commands went through with a frame held")
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("a command sent with a frame held was still waiting after 15 s")
+	}
+	select {
+	case <-s.Dead():
+	case <-time.After(3 * time.Second):
+		t.Fatal("the session lived on after its write timed out")
+	}
+	if s.Err() == nil {
+		t.Fatal("a connection that timed out reports no error")
+	}
+}
+
 func TestSyntheticFrameFromBeforePauseIsNotDeliveredAfterPlay(t *testing.T) {
 	checkSyntheticLateFrame(t)
 }
