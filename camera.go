@@ -421,10 +421,16 @@ func (s *Session) Pause() error { return s.command(true, s.client.Pause) }
 // So, as Reconfigure does, Play after Pause also starts a camera that had
 // failed before the Pause.
 //
-// Otherwise Play keeps the generation and sends the backend a play: on a
-// playing session it does nothing, and after Stop with no Reconfigure, or
-// after a failure with no Pause, there is no mode loaded to start and the
-// backend reports Failed.
+// Otherwise Play keeps the generation and sends the backend a play. On a
+// playing session it does nothing. After Stop with no Reconfigure there is
+// no mode loaded to start, and the backend reports Failed. After a failure
+// with no Pause the mode is still loaded, but the backend leaves a failed
+// camera off and keeps its failure, so the session stays Failed and
+// Failure still says why; Pause and Play, or Reconfigure, start it again.
+// A worker built before this refuses the play instead, and its refusal
+// ("open a capture mode before playing") replaces the failure, which then
+// matches none of ErrPermissionDenied, ErrPermissionTimeout and
+// ErrDeviceUnavailable.
 func (s *Session) Play() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

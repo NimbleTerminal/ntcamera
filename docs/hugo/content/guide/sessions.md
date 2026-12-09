@@ -60,7 +60,7 @@ To test a program's own handling, `session.Synthetic().HoldFrame(ctx)` holds the
 
 `State` reads `Loading` from each new request until the worker answers, because the camera may be on in between. A new request is `StartSession`, `Reconfigure`, `Stop`, or a `Play` that turns the camera on again, and each starts a new generation. `Pause`, and `Play` on a playing session, keep the generation. An indicator that treats `Loading` as possibly on is never wrong in the unsafe direction.
 
-The worker sends a status when the state changes, and always one for a new generation. Within a generation nothing turns the camera on again after it has been paused, because `Play` after `Pause` starts a new generation. So a `Paused` status whose `Gen` is `session.Gen()`, which is what `State()` then reads, means the camera is off, whether it answers a `Pause` or a mode loaded paused. `Idle` with the `Gen` of a `Stop` means the same. A session that has failed stays `Failed` through `Pause`.
+The worker sends a status when the state changes, and always one for a new generation. Within a generation nothing turns the camera on again after it has been paused, because `Play` after `Pause` starts a new generation. So a `Paused` status whose `Gen` is `session.Gen()`, which is what `State()` then reads, means the camera is off, whether it answers a `Pause` or a mode loaded paused. `Idle` with the `Gen` of a `Stop` means the same. A session that has failed stays `Failed` through `Pause`, and through a `Play` with no `Pause` before it, keeping the failure that stopped it; `Pause` and `Play`, or `Reconfigure`, start it again.
 
 ## Failures
 

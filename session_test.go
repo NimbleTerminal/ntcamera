@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"testing"
+	"time"
 
 	"nimbleterminal.dev/ntmediabox"
 )
@@ -223,6 +224,30 @@ func TestReconfigureKeepsAPausedOrStoppedSessionOff(t *testing.T) {
 		}
 		check(session.Play())
 		waitFor(t, statuses, ntmediabox.Playing)
+	}
+}
+
+// Play on a session that failed while playing, with no Pause, sends a
+// play, which the backend leaves alone: the session stays Failed with the
+// failure that stopped it, so Failure still says why and still matches
+// ErrDeviceUnavailable, rather than the backend's refusal to play.
+func TestPlayKeepsAFailure(t *testing.T) {
+	d := &decoder{camera: new(testCapture), state: ntmediabox.Failed}
+	if err := d.Play(); err != nil || d.state != ntmediabox.Failed {
+		t.Fatalf("Play on a failed decoder: %v, state %v", err, d.state)
+	}
+	s, _, statuses := syntheticFrames(t, SessionOptions{})
+	waitFor(t, statuses, ntmediabox.Playing)
+	s.Synthetic().Fail(fmt.Errorf("%w: unplugged", ErrDeviceUnavailable))
+	waitFor(t, statuses, ntmediabox.Failed)
+	const want = "ntcamera: camera unavailable: unplugged"
+	if err := s.Play(); err != nil {
+		t.Fatal(err)
+	}
+	// A refusal would replace the failure within a tick or two.
+	time.Sleep(200 * time.Millisecond)
+	if err := s.Failure(); err == nil || err.Error() != want || !errors.Is(err, ErrDeviceUnavailable) || s.State() != ntmediabox.Failed {
+		t.Fatalf("after Play: state %v, failure %v; want Failed with %q", s.State(), err, want)
 	}
 }
 

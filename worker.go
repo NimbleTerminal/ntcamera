@@ -107,14 +107,17 @@ func (d *decoder) Play() error {
 	return d.play()
 }
 
+// play starts a paused camera. A failed one stays failed, and Serve keeps
+// the failure that stopped it, which a refusal here would replace; a new
+// open starts it again.
 func (d *decoder) play() error {
-	if d.state == ntmediabox.Playing || d.state == ntmediabox.Loading {
+	switch d.state {
+	case ntmediabox.Playing, ntmediabox.Loading, ntmediabox.Failed:
 		return nil
+	case ntmediabox.Paused:
+		return d.start()
 	}
-	if d.state != ntmediabox.Paused {
-		return errors.New("ntcamera: open a capture mode before playing")
-	}
-	return d.start()
+	return errors.New("ntcamera: open a capture mode before playing")
 }
 
 // The AVFoundation worker retries authorization on the serial status tick.
