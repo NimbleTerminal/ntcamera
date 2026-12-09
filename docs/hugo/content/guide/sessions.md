@@ -32,7 +32,7 @@ if err := session.Reconfigure("UYVY", 1280, 720); err != nil {
 - A mode the driver rejects stops capture, and the failure arrives in the status callback. Submit a mode that works to recover.
 - **`Reconfigure` never turns the camera on.** After `Pause` or `Stop`, the new mode loads paused, and `Play` starts it.
 
-Each request starts a new generation. Frames and statuses carry `Gen`, so discard any whose `Gen` is not `session.Gen()` after a change.
+Each request starts a new generation. Frames and statuses carry `Gen`, so discard any whose `Gen` is not `session.Gen()` after a change. Read `session.Gen()` when the frame is used rather than saving it once: `Play` after `Pause` starts a new generation too, so a saved one drops every frame after the first pause.
 
 ## Frames from before a pause
 
@@ -40,7 +40,7 @@ A frame can be on its way when `Pause` is called. The worker sends one frame at 
 
 - **`FrameInto` never returns it.** From the moment `Pause` returns, `FrameInto` returns no frame until one of the new generation arrives.
 - **The frame callback does not receive it**, nor any frame that arrives while the session is paused or stopped. The session checks each frame as it arrives, just before calling the callback, so a frame that passed the check before `Pause` returned can still reach the callback afterwards. To rule that one out, compare each frame's `Gen` with `session.Gen()` where the frame is shown, not only where it is received.
-- **Every native backend.** This covers iOS and iPadOS and the synthetic camera, which run in the program's process, and the Linux and macOS workers in their own process. `Play` sends the same open request that `Reconfigure` sends, which every worker handles, so a worker built before this change behaves the same. A program built against an earlier ntcamera keeps the earlier behaviour with any worker.
+- **Every native backend.** This covers iOS and iPadOS and the synthetic camera, which run in the program's process, and the Linux and macOS workers in their own process. It is checked by tests on a Mac with stand-in and synthetic cameras in the test's process; for the workers it also rests on reading the code, since it has not run on a device or with a worker in its own process. See [Limits](../limits/#not-checked). `Play` sends the same open request that `Reconfigure` sends, which every worker handles, so a worker built before this change behaves the same. A program built against an earlier ntcamera keeps the earlier behaviour with any worker.
 - **What it does not cover.** An interruption is not a command and starts no generation, so the frame taken just before iOS interrupted the camera can still arrive after `session.Interruption()` reports the interruption. Frames carry no capture time.
 
 The browser has nothing on its way. `Frame`, `FrameInto` and `Next` copy the video's current picture when they are called. `Pause` detaches the stream and clears the canvas they read through, and `Resume` returns once the new stream has a picture.
