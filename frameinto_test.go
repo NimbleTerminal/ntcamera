@@ -462,6 +462,66 @@ func checkLateFrame(t *testing.T, helper func(capture) helperFunc, rate float64,
 	}
 }
 
+// A frame from before the Pause that arrives while Play is under way, after
+// Play's request has gone out and before Play has turned the session on,
+// is refused too: Play starts the generation in force at the slot's drop
+// before it clears stopped, so the frame meets one check or the other. The
+// test holds the slot's lock so that Play stops at its drop, and hands the
+// session the late frame there, as the client's reader would.
+func TestAFrameFromBeforePauseIsRefusedWhilePlayIsUnderWay(t *testing.T) {
+	cam := newStepCamera()
+	arrived := make(chan ntmediabox.Frame, 8)
+	s, statuses := pipeSessionWith(t, cam, Mode{"video0", "YUYV", 640, 480}, SessionOptions{Output: image.Pt(4, 2)}, func(f ntmediabox.Frame) { arrived <- f })
+	waitFor(t, statuses, ntmediabox.Playing)
+	cam.steps <- 1
+	arrive(t, arrived, 1)
+	before := s.Gen()
+	if err := s.Pause(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, statuses, ntmediabox.Paused)
+	stale := func() ntmediabox.Frame {
+		f := ntmediabox.Frame{Gen: before, Image: image.NewRGBA(image.Rect(0, 0, 4, 2))}
+		f.Image.Pix[0] = 9
+		return f
+	}
+	s.frames.mu.Lock()
+	played := make(chan error, 1)
+	go func() { played <- s.Play() }()
+	// Play's request has gone out once the session's generation moves on.
+	// Then Play stops at the slot's lock, having cleared stopped already
+	// only if it clears it before it drops.
+	for deadline := time.Now().Add(3 * time.Second); s.Gen() == before; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			s.frames.mu.Unlock()
+			t.Fatal("Play sent no request")
+		}
+	}
+	for deadline := time.Now().Add(50 * time.Millisecond); s.stopped.Load() && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+	}
+	s.deliver(stale()) // the session has not called FrameInto, so this takes no lock
+	s.frames.mu.Unlock()
+	if err := <-played; err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case f := <-arrived:
+		t.Fatalf("while Play was under way the callback got frame %d of generation %d, from before the Pause", f.Image.Pix[0], f.Gen)
+	default:
+	}
+	s.deliver(stale())
+	select {
+	case f := <-arrived:
+		t.Fatalf("after Play the callback got frame %d of generation %d, from before the Pause", f.Image.Pix[0], f.Gen)
+	default:
+	}
+	waitFor(t, statuses, ntmediabox.Playing)
+	cam.steps <- 2
+	if f := receive(t, arrived); f.Image.Pix[0] != 2 || f.Gen != s.Gen() {
+		t.Fatalf("after Play the callback got frame %d of generation %d, want frame 2 of generation %d", f.Image.Pix[0], f.Gen, s.Gen())
+	}
+}
+
 // shapeCamera gives a frame only when the test sends it a size, as
 // stepCamera does, at that size within the box: the size changes from one
 // frame to the next with no command, as a camera's buffers can. Its k-th
