@@ -21,20 +21,18 @@ import (
 // io.EOF, and once the session has failed its Failure. A nil dst is an
 // error.
 //
-// Frames carry no capture time, so a frame from before a Pause can come
-// back after Play. After a Pause, no frame that reached the session
-// before the Play that follows was called is returned: a frame unread
-// when Pause returns is let go, and one that arrives after is not kept.
-// But one the backend took before it handled the Pause, whether before
-// Pause was called or after it returned, and that reaches the session
-// only once Play has sent its command, is returned as new, and the frame
-// callback receives it too. How old it can be depends on how far the
-// session's reading lags: the backend sends one frame at a time and
-// handles the Pause only once the frame it is sending has been read, so a
-// frame callback that takes 150 ms holds back a frame taken before the
-// Pause that long, and a Play within that time gets it. In the same way,
-// the frame taken just before an interruption began can be returned after
-// Interruption already reports the interruption.
+// After a Pause it never returns a frame taken before the Pause: a frame
+// unread when Pause returns is let go, one that arrives while paused is
+// not kept, and one the backend took before it handled the Pause that
+// reaches the session only after the Play that follows carries the
+// generation before that Play, which starts a new one, and is not kept
+// either (see Play). Such a frame can be late by as long as the session's
+// reading lags, since the backend sends one frame at a time and handles a
+// command only once the frame it is sending has been read: a frame
+// callback that takes 150 ms holds one back that long. Frames carry no
+// capture time, and an interruption is not a command, so the frame taken
+// just before an interruption began can still be returned after
+// Interruption reports the interruption.
 //
 // It reuses dst's pixel memory only when dst looks as image.NewRGBA makes
 // a picture: bounds that start at the origin, and packed rows that cover
@@ -67,8 +65,9 @@ import (
 // they zero the session's copy and let it go; without one they let go of
 // the delivered picture it kept, which no one else holds, without zeroing
 // it. Either way no earlier frame stays reachable from the session. A
-// frame of an older generation that arrives after Reconfigure or Stop is
-// not kept, nor is any frame after Close. Each frame is still a new
+// frame of an older generation that arrives after Reconfigure, Stop or a
+// Play that turns the camera on again is not kept, nor is any frame after
+// Close. Each frame is still a new
 // picture as it arrives from the backend, which ntmediabox allocates;
 // FrameInto saves the program's own copies, not those. MaxFrameRate
 // applies to the frames FrameInto sees as to the callback's.
@@ -103,17 +102,25 @@ func (s *Session) FrameInto(dst *image.RGBA) (bool, error) {
 // deliver is what the client calls with each frame, on its reader
 // goroutine: it mirrors the frame if the options say so, keeps it for
 // FrameInto once FrameInto has been called, and hands it to the program's
-// callback. A frame that arrives from Pause or Stop until Play is not
-// kept: the backend took it before it heard the command.
+// callback. A frame that arrives from Pause or Stop until Play, or one of
+// a generation older than the one in force at the slot's last drop, is
+// neither kept nor handed on: the backend took it before it handled the
+// command that ended its run. Play starts a generation and drops the slot
+// before it clears stopped, so a frame from before the Pause meets one
+// check or the other. The checks come just before the callback, so a
+// frame that passed them before a Pause returned can still reach it after.
 func (s *Session) deliver(f ntmediabox.Frame) {
 	keep := f.Image != nil && s.frames.wanted.Load()
 	if !keep && s.onFrame == nil {
 		return
 	}
+	if s.stopped.Load() || f.Gen < s.frames.current.Load() {
+		return
+	}
 	if s.mirror && f.Image != nil {
 		mirrorRGBA(f.Image)
 	}
-	if keep && !s.stopped.Load() {
+	if keep {
 		s.frames.put(f, s.onFrame != nil, &s.stopped)
 	}
 	if s.onFrame != nil {
@@ -140,21 +147,23 @@ type frameSlot struct {
 	// closed says the session was closed: nothing is kept after.
 	closed bool
 	// current is the generation in force when the slot was last dropped:
-	// a frame of an older one, still on its way then, is not kept.
-	current uint64
+	// a frame of an older one, still on its way then, is not kept, nor
+	// handed to the frame callback. It changes only under mu, so put sees
+	// it change with the drop; deliver reads it without the lock.
+	current atomic.Uint64
 }
 
 // put keeps f as the newest frame: the picture itself, which no one else
 // holds, or with copied a copy of it in the slot's own memory. It keeps
 // nothing once stopped is set, nor after close, nor a frame of an older
 // generation than the one in force at the last drop. Pause and Stop set
-// stopped, and Reconfigure and Stop start a generation, before they drop
-// the unread frame under the same lock, so a frame that races them is
-// either dropped or never kept; so does Close with closed.
+// stopped, and Reconfigure, Stop and Play after Pause start a generation,
+// before they drop the unread frame under the same lock, so a frame that
+// races them is either dropped or never kept; so does Close with closed.
 func (k *frameSlot) put(f ntmediabox.Frame, copied bool, stopped *atomic.Bool) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	if k.closed || stopped.Load() || f.Gen < k.current {
+	if k.closed || stopped.Load() || f.Gen < k.current.Load() {
 		return
 	}
 	img := f.Image
@@ -180,7 +189,7 @@ func (k *frameSlot) put(f ntmediabox.Frame, copied bool, stopped *atomic.Bool) {
 // is let go, not zeroed.
 func (k *frameSlot) drop(gen uint64) {
 	k.mu.Lock()
-	k.current = max(k.current, gen)
+	k.current.Store(max(k.current.Load(), gen))
 	k.release()
 	k.mu.Unlock()
 }

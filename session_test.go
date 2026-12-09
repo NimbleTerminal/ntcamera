@@ -226,6 +226,81 @@ func TestReconfigureKeepsAPausedOrStoppedSessionOff(t *testing.T) {
 	}
 }
 
+// Play starts a new generation when it turns the camera on again: after
+// Pause, and after Stop and a Reconfigure. It keeps the generation on a
+// playing session, and after Stop with no Reconfigure, where the backend
+// has no mode to start and reports Failed as before. Starting afresh after
+// Pause also starts a camera that failed before the Pause.
+func TestPlayStartsAGenerationWhenItTurnsTheCameraOn(t *testing.T) {
+	s, frames, statuses := syntheticFrames(t, SessionOptions{})
+	waitFor(t, statuses, ntmediabox.Playing)
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	gen := s.Gen()
+	check(s.Play())
+	if s.Gen() != gen {
+		t.Fatal("Play on a playing session started a generation")
+	}
+	check(s.Pause())
+	if s.Gen() != gen {
+		t.Fatal("Pause started a generation")
+	}
+	waitFor(t, statuses, ntmediabox.Paused)
+	check(s.Play())
+	if s.Gen() != gen+1 {
+		t.Fatalf("Play after Pause: generation %d, want %d", s.Gen(), gen+1)
+	}
+	if got := s.State(); got != ntmediabox.Loading && got != ntmediabox.Playing {
+		t.Fatalf("right after Play the session reads %v", got)
+	}
+	if st := settled(t, s, statuses); st.State != ntmediabox.Playing {
+		t.Fatalf("Play after Pause: %+v", st)
+	}
+	for f := receive(t, frames); f.Gen != s.Gen(); f = receive(t, frames) {
+	}
+	// After Stop and Reconfigure, Play starts the mode afresh.
+	check(s.Stop())
+	settled(t, s, statuses)
+	check(s.Reconfigure("BGRA", 64, 48))
+	if st := settled(t, s, statuses); st.State != ntmediabox.Paused {
+		t.Fatalf("Reconfigure after Stop: %+v", st)
+	}
+	gen = s.Gen()
+	check(s.Play())
+	if s.Gen() != gen+1 {
+		t.Fatalf("Play after Stop and Reconfigure: generation %d, want %d", s.Gen(), gen+1)
+	}
+	if st := settled(t, s, statuses); st.State != ntmediabox.Playing {
+		t.Fatalf("Play after Stop and Reconfigure: %+v", st)
+	}
+	// After Stop with no mode loaded, Play is a play, as before, and the
+	// backend has nothing to start.
+	check(s.Stop())
+	gen = s.Gen()
+	settled(t, s, statuses)
+	check(s.Play())
+	if s.Gen() != gen {
+		t.Fatal("Play after Stop with no Reconfigure started a generation")
+	}
+	waitFor(t, statuses, ntmediabox.Failed)
+	check(s.Reconfigure("BGRA", 64, 48)) // the program last asked to play
+	if st := settled(t, s, statuses); st.State != ntmediabox.Playing {
+		t.Fatalf("Reconfigure after Stop and Play: %+v", st)
+	}
+	// A camera that failed, then was paused, starts again on Play.
+	s.Synthetic().Fail(nil)
+	waitFor(t, statuses, ntmediabox.Failed)
+	check(s.Pause())
+	check(s.Play())
+	if st := settled(t, s, statuses); st.State != ntmediabox.Playing {
+		t.Fatalf("Play after a failure and Pause: %+v", st)
+	}
+}
+
 func TestSessionStateIsLoadingUntilTheWorkerReports(t *testing.T) {
 	host, worker := net.Pipe()
 	go io.Copy(io.Discard, worker)

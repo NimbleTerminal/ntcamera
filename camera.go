@@ -118,6 +118,12 @@ type Session struct {
 	// stopped says the host last called Pause or Stop. It changes only
 	// under mu, once the command is sent, and is read without it.
 	stopped atomic.Bool
+	// mode is the mode last requested, by the start or Reconfigure, and
+	// loaded says the backend has it loaded, as far as the session asked:
+	// from the start, and from each Reconfigure until Stop. Play after
+	// Pause loads it afresh (see Play). Both change only under mu.
+	mode   Mode
+	loaded bool
 
 	// statusMu guards the last status. It is held only to copy one in or
 	// out, never while sending, so State, Failure and Interruption never
@@ -246,7 +252,7 @@ func startSession(helper helperFunc, cfg WorkerConfig, mode Mode, opts SessionOp
 }
 
 func newSession(mode Mode) *Session {
-	return &Session{device: mode.Device, avfoundation: mode.Format == "BGRA", signals: new(backendSignals)}
+	return &Session{device: mode.Device, avfoundation: mode.Format == "BGRA", mode: mode, loaded: true, signals: new(backendSignals)}
 }
 
 // observe wraps the caller's status callback so the session sees each report.
@@ -265,21 +271,26 @@ func (s *Session) observe(onStatus func(ntmediabox.Status)) func(ntmediabox.Stat
 // box. It never turns the camera on: after Pause or Stop the new mode loads
 // paused and Play starts it. Invalid requests return locally and leave the
 // stream running. If the driver rejects a valid request, capture stops and
-// onStatus reports Failed. Submit a supported mode to recover. Discard
-// callbacks from older generations.
+// onStatus reports Failed. Submit a supported mode to recover. Each
+// request starts a new generation. The session delivers no frame of an
+// older one that arrives once Reconfigure has returned; discard statuses
+// from older generations, and frames too where a callback that began just
+// before must not count (see Play).
 func (s *Session) Reconfigure(format string, width, height int) error {
 	if (format == "BGRA") != s.avfoundation {
 		return errors.New("ntcamera: format belongs to another backend")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	req, err := (Mode{s.device, format, width, height}).OpenRequest(!s.stopped.Load())
+	mode := Mode{s.device, format, width, height}
+	req, err := mode.OpenRequest(!s.stopped.Load())
 	if err != nil {
 		return err
 	}
 	if err := s.client.OpenMedia(req); err != nil {
 		return err
 	}
+	s.mode, s.loaded = mode, true
 	s.sent()
 	s.frames.drop(s.client.Gen())
 	return nil
@@ -368,7 +379,10 @@ func (s *Session) latest() (ntmediabox.Status, bool) {
 	return s.status, true
 }
 
-// Gen identifies the latest requested configuration.
+// Gen identifies the latest request. The start, each Reconfigure and Stop,
+// and each Play that turns the camera on again start a new generation;
+// Pause and a Play on a playing session keep it. Frames and statuses carry
+// the generation they belong to.
 func (s *Session) Gen() uint64 { return s.client.Gen() }
 
 // Dead closes when the helper connection ends.
@@ -386,27 +400,80 @@ func (s *Session) Close() error {
 	return s.client.Close()
 }
 
-// Pause releases the streaming resources and keeps the selected mode.
+// Pause releases the streaming resources and keeps the selected mode. From
+// its return until Play, FrameInto returns no frame and the session hands
+// none to the frame callback, save one it had begun to deliver before
+// Pause returned: it checks each frame as the frame arrives, just before
+// it calls the callback.
 func (s *Session) Pause() error { return s.command(true, s.client.Pause) }
 
-// Play resumes the selected mode.
-func (s *Session) Play() error { return s.command(false, s.client.Play) }
+// Play turns the camera on again after Pause, or after Stop and a
+// Reconfigure. It loads the selected mode afresh with the camera on, as
+// Reconfigure to that mode would, so it starts a new generation, and State
+// reads Loading until the backend answers. A frame the backend took before
+// it handled the Pause, still on its way when Play returns, carries the
+// generation before: FrameInto never returns it, and the session does not
+// hand it to the frame callback, save one it had begun to deliver before
+// Pause returned (see Pause). A callback that compares each frame's Gen
+// with Gen drops that one too. The backend handles the request as it
+// handles Reconfigure's, so a worker built before this needs nothing new.
+// So, as Reconfigure does, Play after Pause also starts a camera that had
+// failed before the Pause.
+//
+// Otherwise Play keeps the generation and sends the backend a play: on a
+// playing session it does nothing, and after Stop with no Reconfigure, or
+// after a failure with no Pause, there is no mode loaded to start and the
+// backend reports Failed.
+func (s *Session) Play() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.stopped.Load() || !s.loaded {
+		return s.commandLocked(false, s.client.Play)
+	}
+	req, err := s.mode.OpenRequest(true)
+	if err != nil {
+		return err
+	}
+	if err := s.client.OpenMedia(req); err != nil {
+		return err
+	}
+	s.sent()
+	// Frames of the run before are refused before the session takes
+	// frames again.
+	s.frames.drop(s.client.Gen())
+	s.restarted()
+	s.stopped.Store(false)
+	return nil
+}
 
-// Stop unloads the mode while retaining the authorized device. Reconfigure
-// selects a mode again and Play starts it.
-func (s *Session) Stop() error { return s.command(true, s.client.Stop) }
+// Stop unloads the mode while retaining the authorized device, and starts
+// a new generation. Reconfigure selects a mode again and Play starts it.
+// From its return the session delivers no frame, as after Pause.
+func (s *Session) Stop() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	err := s.commandLocked(true, s.client.Stop)
+	if err == nil {
+		s.loaded = false
+	}
+	return err
+}
 
 func (s *Session) command(stopped bool, send func() error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.commandLocked(stopped, send)
+}
+
+// commandLocked sends a command that turns the camera off, or on with the
+// generation kept, with mu held.
+func (s *Session) commandLocked(stopped bool, send func() error) error {
 	err := send()
 	if err == nil {
 		was := s.stopped.Swap(stopped)
 		s.sent()
-		// Play turning a paused session on again tells a rate gate on
-		// the host to let the first frame through.
-		if was && !stopped && s.signals != nil {
-			s.signals.restarts.Add(1)
+		if was && !stopped {
+			s.restarted()
 		}
 		// A frame kept for FrameInto belongs to the run that ended.
 		if stopped {
@@ -414,6 +481,14 @@ func (s *Session) command(stopped bool, send func() error) error {
 		}
 	}
 	return err
+}
+
+// restarted tells a rate gate on the host that Play turned a paused
+// session on again, so it lets the first frame through.
+func (s *Session) restarted() {
+	if s.signals != nil {
+		s.signals.restarts.Add(1)
+	}
 }
 
 // sent counts a command sent that the backend counts as handled, so

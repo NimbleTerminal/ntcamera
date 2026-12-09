@@ -9,6 +9,7 @@ import (
 	"io"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -602,6 +603,92 @@ func TestSyntheticHoldFrame(t *testing.T) {
 	}
 	if _, err := s.Synthetic().HoldFrame(ctx); !errors.Is(err, io.EOF) {
 		t.Fatalf("a hold after Close: %v", err)
+	}
+}
+
+func TestSyntheticFrameFromBeforePauseIsNotDeliveredAfterPlay(t *testing.T) {
+	checkSyntheticLateFrame(t)
+}
+
+// checkSyntheticLateFrame holds a synthetic frame on its way across Pause
+// and Play, and checks that once Play has returned neither FrameInto nor
+// the frame callback gets it, nor any frame of the generation before Play,
+// and that the frames taken since come. It runs on any host and in the
+// Simulator.
+func checkSyntheticLateFrame(t *testing.T) {
+	t.Helper()
+	type seen struct {
+		gen, count uint64
+		afterPlay  bool
+	}
+	var (
+		mu     sync.Mutex
+		log    []seen
+		played atomic.Bool
+	)
+	statuses := make(chan ntmediabox.Status, 64)
+	s, err := StartSyntheticSession(Mode{SyntheticDevice, "BGRA", 64, 48}, SessionOptions{}, func(st ntmediabox.Status) {
+		select {
+		case statuses <- st:
+		default:
+		}
+	}, func(f ntmediabox.Frame) {
+		mu.Lock()
+		log = append(log, seen{f.Gen, syntheticCount(f.Image), played.Load()})
+		mu.Unlock()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	waitFor(t, statuses, ntmediabox.Playing)
+	var dst image.RGBA
+	frameInto(t, s, &dst)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	release, err := s.Synthetic().HoldFrame(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := s.synthetic.cam.frames
+	// The frame before the held one reaches the callback before Pause.
+	until := func(what string, done func([]seen) bool) {
+		t.Helper()
+		for deadline := time.Now().Add(3 * time.Second); ; time.Sleep(time.Millisecond) {
+			mu.Lock()
+			ok := done(log)
+			mu.Unlock()
+			if ok {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("no %s", what)
+			}
+		}
+	}
+	until("frame before the held one", func(l []seen) bool { return len(l) > 0 && l[len(l)-1].count+1 >= held })
+	before := s.Gen()
+	if err := s.Pause(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Play(); err != nil {
+		t.Fatal(err)
+	}
+	played.Store(true)
+	release()
+	frameInto(t, s, &dst)
+	if got := syntheticCount(&dst); got <= held {
+		t.Fatalf("after Play FrameInto returned frame %d; frame %d was taken before Pause", got, held)
+	}
+	until("frame of the new generation at the callback", func(l []seen) bool {
+		return len(l) > 0 && l[len(l)-1].afterPlay && l[len(l)-1].gen != before
+	})
+	mu.Lock()
+	defer mu.Unlock()
+	for _, f := range log {
+		if f.afterPlay && (f.gen == before || f.count <= held) {
+			t.Fatalf("after Play the callback got frame %d of generation %d; frame %d was taken before Pause, in generation %d", f.count, f.gen, held, before)
+		}
 	}
 }
 

@@ -236,8 +236,9 @@ func TestFrameIntoNeverWritesOutsideThePicture(t *testing.T) {
 
 // From Pause or Stop until Play, FrameInto has nothing, and a frame from
 // before is not returned after: not one that came before the call, nor one
-// the backend took after the call returned, before it handled it. A new
-// mode's frames replace the old mode's.
+// that arrives after the call returned, which the backend took before it
+// handled it; nor does that one reach the callback. A new mode's frames
+// replace the old mode's.
 func TestFrameIntoAcrossPauseStopAndReconfigure(t *testing.T) {
 	cam := newStepCamera()
 	arrived := make(chan ntmediabox.Frame, 8)
@@ -262,7 +263,9 @@ func TestFrameIntoAcrossPauseStopAndReconfigure(t *testing.T) {
 	}
 	waitFor(t, statuses, ntmediabox.Playing)
 	noFrameInto(t, s, &dst, "after Play, with only a frame from before Pause")
-	// A frame the backend took after Pause returned.
+	// A frame the backend took before it handled the Pause, which arrives
+	// after Pause returned, goes neither to FrameInto nor to the callback.
+	// It comes before the Paused status that answers the Pause.
 	cam.armed.Store(true)
 	cam.steps <- 3
 	receive(t, cam.inside)
@@ -270,9 +273,13 @@ func TestFrameIntoAcrossPauseStopAndReconfigure(t *testing.T) {
 		t.Fatal(err)
 	}
 	close(cam.gate)
-	arrive(t, arrived, 3)
-	noFrameInto(t, s, &dst, "a frame after Pause returned")
 	waitFor(t, statuses, ntmediabox.Paused)
+	noFrameInto(t, s, &dst, "a frame after Pause returned")
+	select {
+	case f := <-arrived:
+		t.Fatalf("frame %d reached the callback after Pause returned", f.Image.Pix[0])
+	default:
+	}
 	if err := s.Play(); err != nil {
 		t.Fatal(err)
 	}
@@ -318,6 +325,126 @@ func TestFrameIntoAcrossPauseStopAndReconfigure(t *testing.T) {
 	cam.steps <- 8
 	frameInto(t, s, &dst)
 	filled(t, &dst, 8)
+}
+
+// A frame the backend took before it handled a Pause, and that reaches the
+// session only after the Play that follows has returned, is not delivered:
+// FrameInto never returns it and the frame callback is not called with it.
+// The frame is late either because the backend was inside it when Pause
+// and Play were sent, or because a slow frame callback held the session's
+// reading back while the backend waited to send it. Both hold for a
+// backend in this process, as on iOS, and for a worker in another
+// process, as on Linux and macOS, whose frames the host paces.
+func TestAFrameFromBeforePauseIsNotDeliveredAfterPlay(t *testing.T) {
+	for _, backend := range []struct {
+		name   string
+		helper func(capture) helperFunc
+	}{
+		{"in this process", pipeHelper},
+		{"a worker in another process", workerProcessHelper},
+	} {
+		for _, slow := range []bool{false, true} {
+			name := backend.name + ", held inside the backend"
+			if slow {
+				name = backend.name + ", held back by a slow callback"
+			}
+			t.Run(name, func(t *testing.T) { checkLateFrame(t, backend.helper, slow) })
+		}
+	}
+}
+
+func checkLateFrame(t *testing.T, helper func(capture) helperFunc, slowCallback bool) {
+	t.Helper()
+	cam := newStepCamera()
+	arrived := make(chan ntmediabox.Frame, 8)
+	var slow atomic.Bool
+	entered, proceed := make(chan struct{}, 1), make(chan struct{})
+	statuses := make(chan ntmediabox.Status, 64)
+	s, err := startSession(helper(cam), WorkerConfig{}, Mode{"video0", "YUYV", 640, 480}, SessionOptions{Output: image.Pt(4, 2)},
+		func(st ntmediabox.Status) { statuses <- st },
+		func(f ntmediabox.Frame) {
+			arrived <- f
+			if slow.CompareAndSwap(true, false) {
+				entered <- struct{}{}
+				<-proceed
+			}
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	waitFor(t, statuses, ntmediabox.Playing)
+	var dst image.RGBA
+	s.FrameInto(&dst)
+	cam.steps <- 1
+	frameInto(t, s, &dst)
+	filled(t, &dst, 1)
+	if v := receive(t, arrived).Image.Pix[0]; v != 1 {
+		t.Fatalf("the callback got frame %d first", v)
+	}
+	before := s.Gen()
+	// The stale frame is taken before Pause is called, and reaches the
+	// session only once Play has returned.
+	var stale byte
+	if slowCallback {
+		// Frame 2's callback takes its time; meanwhile the backend takes
+		// frame 3 and waits to send it.
+		slow.Store(true)
+		cam.steps <- 2
+		receive(t, entered)
+		receive(t, arrived)
+		stale = 3
+		cam.steps <- stale
+		for deadline := time.Now().Add(3 * time.Second); len(cam.steps) > 0; time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("the backend did not take frame 3")
+			}
+		}
+	} else {
+		stale = 2
+		cam.armed.Store(true)
+		cam.steps <- stale
+		receive(t, cam.inside) // the backend is inside frame 2
+	}
+	if err := s.Pause(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Play(); err != nil {
+		t.Fatal(err)
+	}
+	if slowCallback {
+		close(proceed)
+	} else {
+		close(cam.gate)
+	}
+	// The stale frame comes before any status the backend sends once it
+	// has handled Pause and Play, so by the first status of the session's
+	// latest generation it has been delivered or dropped.
+	for answered := false; !answered; {
+		select {
+		case f := <-arrived:
+			t.Fatalf("after Play returned the callback got frame %d of generation %d; frame %d was taken before Pause, in generation %d, and the session's is now %d",
+				f.Image.Pix[0], f.Gen, stale, before, s.Gen())
+		case st := <-statuses:
+			answered = st.Gen == s.Gen() && st.State == ntmediabox.Playing
+		case <-time.After(3 * time.Second):
+			t.Fatal("no status for Play")
+		}
+	}
+	select {
+	case f := <-arrived:
+		t.Fatalf("after Play returned the callback got frame %d of generation %d", f.Image.Pix[0], f.Gen)
+	default:
+	}
+	noFrameInto(t, s, &dst, "after Play, with only a frame taken before Pause")
+	// A frame taken after Play is delivered at once, in the generation
+	// Play started.
+	cam.steps <- 4
+	frameInto(t, s, &dst)
+	filled(t, &dst, 4)
+	if f := receive(t, arrived); f.Image.Pix[0] != 4 || f.Gen != s.Gen() || f.Gen == before {
+		t.Fatalf("after Play the callback got frame %d of generation %d; want frame 4 of generation %d, not %d", f.Image.Pix[0], f.Gen, s.Gen(), before)
+	}
 }
 
 // With a frame callback too, each frame goes to both. The callback owns
