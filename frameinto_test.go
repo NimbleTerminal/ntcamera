@@ -336,8 +336,11 @@ func TestFrameIntoAcrossPauseStopAndReconfigure(t *testing.T) {
 // The frame is late either because the backend was inside it when Pause
 // and Play were sent, or because a slow frame callback held the session's
 // reading back while the backend waited to send it. Both hold for a
-// backend in this process, as on iOS, and for a worker in another
-// process, as on Linux and macOS, whose frames the host paces.
+// backend in this process, as on iOS, and for one set up as a worker in
+// another process is, as on Linux and macOS; and with a frame-rate cap,
+// which the backend in this process applies itself and the host applies
+// to the worker's frames as they arrive. The host's pacing starts afresh
+// after Play, so it passes the late frame on, and the session refuses it.
 func TestAFrameFromBeforePauseIsNotDeliveredAfterPlay(t *testing.T) {
 	for _, backend := range []struct {
 		name   string
@@ -346,24 +349,29 @@ func TestAFrameFromBeforePauseIsNotDeliveredAfterPlay(t *testing.T) {
 		{"in this process", pipeHelper},
 		{"a worker in another process", workerProcessHelper},
 	} {
-		for _, slow := range []bool{false, true} {
-			name := backend.name + ", held inside the backend"
-			if slow {
-				name = backend.name + ", held back by a slow callback"
+		for _, rate := range []float64{0, 10} {
+			for _, slow := range []bool{false, true} {
+				name := backend.name + ", held inside the backend"
+				if slow {
+					name = backend.name + ", held back by a slow callback"
+				}
+				if rate > 0 {
+					name += fmt.Sprintf(", capped at %v a second", rate)
+				}
+				t.Run(name, func(t *testing.T) { checkLateFrame(t, backend.helper, rate, slow) })
 			}
-			t.Run(name, func(t *testing.T) { checkLateFrame(t, backend.helper, slow) })
 		}
 	}
 }
 
-func checkLateFrame(t *testing.T, helper func(capture) helperFunc, slowCallback bool) {
+func checkLateFrame(t *testing.T, helper func(capture) helperFunc, rate float64, slowCallback bool) {
 	t.Helper()
 	cam := newStepCamera()
 	arrived := make(chan ntmediabox.Frame, 8)
 	var slow atomic.Bool
 	entered, proceed := make(chan struct{}, 1), make(chan struct{})
 	statuses := make(chan ntmediabox.Status, 64)
-	s, err := startSession(helper(cam), WorkerConfig{}, Mode{"video0", "YUYV", 640, 480}, SessionOptions{Output: image.Pt(4, 2)},
+	s, err := startSession(helper(cam), WorkerConfig{}, Mode{"video0", "YUYV", 640, 480}, SessionOptions{Output: image.Pt(4, 2), MaxFrameRate: rate},
 		func(st ntmediabox.Status) { statuses <- st },
 		func(f ntmediabox.Frame) {
 			arrived <- f
@@ -391,7 +399,11 @@ func checkLateFrame(t *testing.T, helper func(capture) helperFunc, slowCallback 
 	var stale byte
 	if slowCallback {
 		// Frame 2's callback takes its time; meanwhile the backend takes
-		// frame 3 and waits to send it.
+		// frame 3 and waits to send it. Under a cap, frame 2 comes a whole
+		// interval after frame 1, so that the host's pacing lets it through.
+		if rate > 0 {
+			time.Sleep(time.Duration(float64(time.Second)/rate) + 20*time.Millisecond)
+		}
 		slow.Store(true)
 		cam.steps <- 2
 		receive(t, entered)
