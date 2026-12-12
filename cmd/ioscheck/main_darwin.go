@@ -69,7 +69,7 @@ func (c checks) valid() bool {
 // env selects the checks in Camera Check and says how long they may take.
 func (c checks) env() (map[string]string, time.Duration) {
 	env := map[string]string{}
-	timeout := 165 * time.Second
+	timeout := 170 * time.Second
 	if c.expect == "" || c.expect == "granted" {
 		env["NTCAMERA_TEST_CAMERA"] = "1"
 	}

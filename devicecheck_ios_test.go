@@ -490,6 +490,9 @@ func TestIOSStopsCapture(t *testing.T) {
 	}
 
 	// A real stop and start, with a second of pictures kept before it.
+	// The stream runs two seconds first, so frames a camera gives at the
+	// start of a stream are not kept as from before the Pause.
+	l.pause(t, ctx, 2*time.Second)
 	c := l.watch.Cycle()
 	l.pause(t, ctx, time.Second)
 	before := l.Gen()
@@ -563,6 +566,9 @@ func (l *liveSession) checkAfterPlay(t *testing.T, ctx context.Context, label st
 	default:
 	}
 	intoErr := stopInto()
+	// FrameInto's copy is made before the frame callback hashes the same
+	// frame, so give the callback time to finish the last one polled.
+	l.pause(t, ctx, 50*time.Millisecond)
 	r := c.Result()
 	t.Logf("%s: %v", label, r)
 	t.Logf("%s: pictures: %s", label, r.Pictures())
