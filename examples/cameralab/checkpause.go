@@ -64,7 +64,7 @@ func (c pauseCheck) run() error {
 			default:
 			}
 		}
-	}, func(f ntmediabox.Frame) { w.Frame(f.Gen) })
+	}, func(f ntmediabox.Frame) { w.Frame(f) })
 	if err != nil {
 		return err
 	}
@@ -94,7 +94,9 @@ func (c pauseCheck) run() error {
 	} else if !started {
 		return fmt.Errorf("no frame in the %v after the session started", c.first)
 	}
-	fmt.Fprintf(c.out, "First frame %v after the session started.\n", w.Result().FirstFrame.Round(time.Millisecond))
+	first, _ := w.FirstFrame()
+	fmt.Fprintf(c.out, "First frame %v after the session started.\n", first.Round(time.Millisecond))
+	cycle := w.Cycle()
 	before := s.Gen()
 	if err := s.Pause(); err != nil {
 		return fmt.Errorf("Pause: %w", err)
@@ -110,15 +112,15 @@ func (c pauseCheck) run() error {
 	if err := s.Play(); err != nil {
 		return fmt.Errorf("Play: %w", err)
 	}
-	w.Played(before, s.Gen)
+	cycle.Played(before, s.Gen)
 	deadline := time.Now().Add(c.limit)
 	playing := pausecheck.WaitState(s.State, ntmediabox.Playing, c.limit)
 	fmt.Fprintf(c.out, "%s.\n", capital(playing.Describe("Play")))
-	fresh, err := wait(w.AfterPlay(), time.Until(deadline))
+	fresh, err := wait(cycle.AfterPlay(), time.Until(deadline))
 	if fresh && err == nil {
 		_, err = wait(nil, c.after)
 	}
-	r := w.Result()
+	r := cycle.Result()
 	fmt.Fprintf(c.out, "%s.\n", r)
 	if err != nil {
 		return err

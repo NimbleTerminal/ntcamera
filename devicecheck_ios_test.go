@@ -170,7 +170,7 @@ func startLive(t *testing.T, ctx context.Context, id string, opts SessionOptions
 		}
 		// The callback can run before l.Session is set, so it reads the
 		// session's Gen only through the watch, after Played.
-		l.watch.Frame(f.Gen)
+		l.watch.Frame(f)
 		l.frames.Add(1)
 		l.latest.Store(&f)
 		ioscheck.ShowFrame(f.Image)
@@ -438,7 +438,8 @@ func TestIOSStopsCapture(t *testing.T) {
 	if _, ok := l.waitFrame(t, ctx, firstFrame, func(image.Point) bool { return true }); !ok {
 		t.Fatal("no frame")
 	}
-	t.Logf("first frame %v after the session started", l.watch.Result().FirstFrame.Round(time.Millisecond))
+	first, _ := l.watch.FirstFrame()
+	t.Logf("first frame %v after the session started", first.Round(time.Millisecond))
 	checkConnection(t)
 	if n := ioscheck.RunningSessions(); n != 1 || !ioscheck.LastSessionRunning() {
 		t.Fatalf("while frames arrive: %d capture sessions running by AVFoundation's notices, the last one running %v", n, ioscheck.LastSessionRunning())
@@ -484,9 +485,10 @@ func TestIOSStopsCapture(t *testing.T) {
 	if _, err := l.FrameInto(new(image.RGBA)); err != nil {
 		t.Fatal(err)
 	}
+	c := l.watch.Cycle()
 	before := l.Gen()
 	report("Pause", ntmediabox.Paused, l.Pause)
-	checkPlayAfterPause(t, ctx, l, before)
+	checkPlayAfterPause(t, ctx, l, c, before)
 	report("Stop", ntmediabox.Idle, l.Stop)
 }
 
@@ -498,14 +500,14 @@ func TestIOSStopsCapture(t *testing.T) {
 // after the first. It logs how long the first frame took, and whether
 // State read Loading before Playing, which it does not check: a camera
 // that answers within a millisecond of Play returning skips it.
-func checkPlayAfterPause(t *testing.T, ctx context.Context, l *liveSession, before uint64) {
+func checkPlayAfterPause(t *testing.T, ctx context.Context, l *liveSession, c *pausecheck.Cycle, before uint64) {
 	t.Helper()
 	if err := l.Play(); err != nil {
 		t.Fatal(err)
 	}
 	// Session.Gen is an atomic read of the client's generation, so the
 	// frame callback may call it; l.Session is set by now.
-	l.watch.Played(before, l.Session.Gen)
+	c.Played(before, l.Session.Gen)
 	deadline := time.Now().Add(10 * time.Second)
 	stopInto := l.pollFrameInto()
 	playing := pausecheck.WaitState(l.State, ntmediabox.Playing, 10*time.Second)
@@ -521,14 +523,14 @@ func checkPlayAfterPause(t *testing.T, ctx context.Context, l *liveSession, befo
 		case <-time.After(limit):
 		}
 	}
-	wait(l.watch.AfterPlay(), time.Until(deadline))
+	wait(c.AfterPlay(), time.Until(deadline))
 	select {
-	case <-l.watch.AfterPlay():
+	case <-c.AfterPlay():
 		wait(nil, time.Second)
 	default:
 	}
 	into := stopInto()
-	r := l.watch.Result()
+	r := c.Result()
 	t.Logf("Play: %v", r)
 	t.Logf("Play: FrameInto gave %d frames of the session's generation and %d of another; %d more were followed by a newer frame before their generation was read",
 		into.current, into.other, into.unread)
