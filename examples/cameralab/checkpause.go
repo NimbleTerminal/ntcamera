@@ -17,13 +17,20 @@ import (
 )
 
 // checkPause is -check-pause. It starts the camera through the confined
-// worker in its own process, as -check-camera does, pauses it, waits until
-// the worker says Paused, leaves it paused for two seconds and plays it
-// again. It fails unless Play started a new generation, a frame of that
-// generation came within 10 s, and no frame of another generation reached
-// the frame callback after Play returned. It prints the timings, then a
-// line that starts PASS. Frames are counted by generation and let go;
-// none is kept.
+// worker in its own process, as -check-camera does, and pauses and plays
+// it twice. The first time it waits until the worker says Paused, leaves
+// the camera paused for two seconds and plays it again: a real stop and
+// start, which gives the timings. The second time it holds a frame in the
+// frame callback, so the worker is left sending the next one, taken
+// before the Pause, and calls Pause and Play back to back; that frame
+// reaches the session only after Play has returned. Each time it fails
+// unless Play started a new generation, a frame of it came within 10 s
+// and was the first, and the frame callback got no frame of another
+// generation after Play; and, unless the camera repeated frames before
+// the Pause, no frame after Play whose picture is byte-identical to one
+// from the second before the Pause. Pictures are compared by hashes kept
+// in memory; no frame or hash is kept or printed. It prints the timings
+// and counts, then a line that starts PASS.
 func checkPause(device string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	mode, box, err := nativeMode(ctx, device)
@@ -31,12 +38,13 @@ func checkPause(device string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("Capturing %d×%d %s through the camera worker.\n", mode.Width, mode.Height, mode.Format)
+	fmt.Printf("Capturing %d×%d %s through the camera worker. Keep the lens uncovered and the room lit.\n", mode.Width, mode.Height, mode.Format)
 	return pauseCheck{
 		start: func(onStatus func(ntmediabox.Status), onFrame func(ntmediabox.Frame)) (*ntcamera.Session, error) {
 			return ntcamera.StartSession(ntcamera.WorkerConfig{}, mode, box, onStatus, onFrame)
 		},
-		first: 90 * time.Second, paused: 2 * time.Second, limit: 10 * time.Second, after: time.Second,
+		first: 90 * time.Second, keep: time.Second, paused: 2 * time.Second, settle: 150 * time.Millisecond,
+		limit: 10 * time.Second, after: time.Second,
 		out: os.Stdout,
 	}.run()
 }
@@ -46,12 +54,14 @@ type pauseCheck struct {
 	// start starts a session with the check's callbacks.
 	start func(onStatus func(ntmediabox.Status), onFrame func(ntmediabox.Frame)) (*ntcamera.Session, error)
 	// first bounds the wait for the first frame, which can include the
-	// permission prompt. paused is how long the camera stays paused.
-	// limit bounds the wait for Paused after Pause, and for Playing and a
-	// frame after Play. after is how long frames are watched once the
-	// first one after Play has come.
-	first, paused, limit, after time.Duration
-	out                         io.Writer
+	// permission prompt. keep is how long pictures are kept before each
+	// Pause. paused is how long the camera stays paused the first time.
+	// settle is how long a frame is held before Pause the second time, for
+	// the worker to take the next one. limit bounds the wait for Paused
+	// after Pause, and for Playing and a frame after Play. after is how
+	// long frames are watched once the first one after Play has come.
+	first, keep, paused, settle, limit, after time.Duration
+	out                                       io.Writer
 }
 
 func (c pauseCheck) run() error {
@@ -89,6 +99,15 @@ func (c pauseCheck) run() error {
 			return false, nil
 		}
 	}
+	// afterPlay waits for the frames after Play, until deadline for the
+	// first, and returns what the cycle saw.
+	afterPlay := func(cycle *pausecheck.Cycle, deadline time.Time) (pausecheck.Result, error) {
+		fresh, err := wait(cycle.AfterPlay(), time.Until(deadline))
+		if fresh && err == nil {
+			_, err = wait(nil, c.after)
+		}
+		return cycle.Result(), err
+	}
 	if started, err := wait(w.Started(), c.first); err != nil {
 		return err
 	} else if !started {
@@ -96,8 +115,14 @@ func (c pauseCheck) run() error {
 	}
 	first, _ := w.FirstFrame()
 	fmt.Fprintf(c.out, "First frame %v after the session started.\n", first.Round(time.Millisecond))
+
+	// A real stop and start.
 	cycle := w.Cycle()
+	if _, err := wait(nil, c.keep); err != nil {
+		return err
+	}
 	before := s.Gen()
+	cycle.Pausing()
 	if err := s.Pause(); err != nil {
 		return fmt.Errorf("Pause: %w", err)
 	}
@@ -116,19 +141,34 @@ func (c pauseCheck) run() error {
 	deadline := time.Now().Add(c.limit)
 	playing := pausecheck.WaitState(s.State, ntmediabox.Playing, c.limit)
 	fmt.Fprintf(c.out, "%s.\n", capital(playing.Describe("Play")))
-	fresh, err := wait(cycle.AfterPlay(), time.Until(deadline))
-	if fresh && err == nil {
-		_, err = wait(nil, c.after)
-	}
-	r := cycle.Result()
-	fmt.Fprintf(c.out, "%s.\n", r)
+	r, err := afterPlay(cycle, deadline)
+	fmt.Fprintf(c.out, "%s.\nPictures: %s.\n", r, r.Pictures())
 	if err != nil {
 		return err
 	}
 	if err := r.Err(); err != nil {
 		return err
 	}
-	fmt.Fprintf(c.out, "PASS: Play after Pause started generation %d, after %d, and the frame callback got no frame of another generation after Play.\n", r.After, r.Before)
+
+	// A frame held across Pause and Play, so the one the worker took
+	// before the Pause reaches the session after Play has returned.
+	fmt.Fprintf(c.out, "Holding a frame across Pause and Play.\n")
+	held := w.Cycle()
+	if _, err := wait(nil, c.keep); err != nil {
+		return err
+	}
+	if err := held.HoldAcrossPausePlay(s, c.settle, c.limit); err != nil {
+		return err
+	}
+	h, err := afterPlay(held, time.Now().Add(c.limit))
+	fmt.Fprintf(c.out, "Held: %s.\nHeld: %s.\nHeld pictures: %s.\n", h.Race(), h, h.Pictures())
+	if err != nil {
+		return err
+	}
+	if err := h.Err(); err != nil {
+		return err
+	}
+	fmt.Fprintf(c.out, "PASS: each Play after Pause started a new generation (%d, then %d), and no frame of another generation or picture from before the Pause reached the frame callback after it.\n", r.After, h.After)
 	return nil
 }
 

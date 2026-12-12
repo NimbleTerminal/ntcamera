@@ -357,9 +357,13 @@ func main() {
 	check, pause := false, false
 	if nativeTerminal {
 		flag.BoolVar(&check, "check-camera", false, "receive two camera frames and exit")
-		flag.BoolVar(&pause, "check-pause", false, "pause and play the camera, check that Play starts a new generation and delivers no frame of an older one, and exit")
+		flag.BoolVar(&pause, "check-pause", false, "pause and play the camera twice, once with a frame held across them, check that each Play starts a new generation and delivers no older frame or picture, and exit")
 	}
 	flag.Parse()
+	if check && pause {
+		fmt.Fprintln(os.Stderr, "Use -check-camera or -check-pause, not both.")
+		os.Exit(2)
+	}
 	if check {
 		if err := checkCamera(*device); err != nil {
 			fmt.Fprintln(os.Stderr, err)
