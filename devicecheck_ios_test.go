@@ -169,7 +169,8 @@ func startLive(t *testing.T, ctx context.Context, id string, opts SessionOptions
 			return
 		}
 		// The callback can run before l.Session is set, so it reads the
-		// session's Gen only through the watch, after Played.
+		// session's Gen only through the watch, after Played. The watch
+		// hashes the picture first, and holds the frame here when told to.
 		l.watch.Frame(f)
 		l.frames.Add(1)
 		l.latest.Store(&f)
@@ -427,7 +428,9 @@ func checkHand(t *testing.T, ctx context.Context, position Position) {
 // status reaches the host: the session itself says it is not running when
 // the Paused or Idle status arrives. Log how long each takes, and give the
 // person time to see the camera indicator go out. Between them, check the
-// Play after the Pause (see checkPlayAfterPause).
+// Play after the Pause, then Pause and Play again with a frame held across
+// them (see checkAfterPlay). Pictures are compared by hashes kept in
+// memory only; the log has counts, never a hash or a picture.
 func TestIOSStopsCapture(t *testing.T) {
 	if os.Getenv("NTCAMERA_TEST_CAMERA") != "1" {
 		t.Skip("requires a physical camera and user consent")
@@ -485,23 +488,13 @@ func TestIOSStopsCapture(t *testing.T) {
 	if _, err := l.FrameInto(new(image.RGBA)); err != nil {
 		t.Fatal(err)
 	}
-	c := l.watch.Cycle()
-	before := l.Gen()
-	report("Pause", ntmediabox.Paused, l.Pause)
-	checkPlayAfterPause(t, ctx, l, c, before)
-	report("Stop", ntmediabox.Idle, l.Stop)
-}
 
-// checkPlayAfterPause plays a paused session, whose Gen was before before
-// the Pause, and checks the run Play starts: Play changes Gen, a frame
-// comes within 10 s and the first is of Play's generation, and once Play
-// has returned neither the frame callback nor FrameInto gives a frame of
-// another generation than the session's. Frames are watched for a second
-// after the first. It logs how long the first frame took, and whether
-// State read Loading before Playing, which it does not check: a camera
-// that answers within a millisecond of Play returning skips it.
-func checkPlayAfterPause(t *testing.T, ctx context.Context, l *liveSession, c *pausecheck.Cycle, before uint64) {
-	t.Helper()
+	// A real stop and start, with a second of pictures kept before it.
+	c := l.watch.Cycle()
+	l.pause(t, ctx, time.Second)
+	before := l.Gen()
+	c.Pausing()
+	report("Pause", ntmediabox.Paused, l.Pause)
 	if err := l.Play(); err != nil {
 		t.Fatal(err)
 	}
@@ -509,9 +502,49 @@ func checkPlayAfterPause(t *testing.T, ctx context.Context, l *liveSession, c *p
 	// frame callback may call it; l.Session is set by now.
 	c.Played(before, l.Session.Gen)
 	deadline := time.Now().Add(10 * time.Second)
-	stopInto := l.pollFrameInto()
+	stopInto := l.pollFrameInto(c)
 	playing := pausecheck.WaitState(l.State, ntmediabox.Playing, 10*time.Second)
 	t.Logf("Play: %s", playing.Describe("Play"))
+	l.checkAfterPlay(t, ctx, "Play", c, deadline, stopInto)
+
+	// A frame held in the frame callback across Pause and Play, so the
+	// frame the capture code took before the Pause reaches the session
+	// after Play has returned.
+	ioscheck.Display("Pausing and playing with a frame held…")
+	h := l.watch.Cycle()
+	l.pause(t, ctx, time.Second)
+	if err := h.HoldAcrossPausePlay(l.Session, 150*time.Millisecond, 10*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	deadline = time.Now().Add(10 * time.Second)
+	r := l.checkAfterPlay(t, ctx, "Held", h, deadline, l.pollFrameInto(h))
+	t.Logf("Held: %s", r.Race())
+	report("Stop", ntmediabox.Idle, l.Stop)
+}
+
+// pause waits d, unless the session fails or ctx ends first.
+func (l *liveSession) pause(t *testing.T, ctx context.Context, d time.Duration) {
+	t.Helper()
+	select {
+	case err := <-l.failures:
+		t.Fatal(err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	case <-time.After(d):
+	}
+}
+
+// checkAfterPlay waits for the frames after the Play c was told of, until
+// deadline for the first and a second after it, stops the FrameInto poll
+// and checks what c saw: Play changed Gen; a frame came and the first was
+// of Play's generation; the frame callback got no frame of another
+// generation than the session's after Play returned; unless the camera
+// repeated frames before the Pause, none whose picture is one from the
+// second before it; and FrameInto gave at least one picture after Play,
+// each one the callback got after Play and none from before the Pause.
+// It logs the counts and timings under label.
+func (l *liveSession) checkAfterPlay(t *testing.T, ctx context.Context, label string, c *pausecheck.Cycle, deadline time.Time, stopInto func() error) pausecheck.Result {
+	t.Helper()
 	wait := func(ch <-chan struct{}, limit time.Duration) {
 		t.Helper()
 		select {
@@ -529,64 +562,43 @@ func checkPlayAfterPause(t *testing.T, ctx context.Context, l *liveSession, c *p
 		wait(nil, time.Second)
 	default:
 	}
-	into := stopInto()
+	intoErr := stopInto()
 	r := c.Result()
-	t.Logf("Play: %v", r)
-	t.Logf("Play: FrameInto gave %d frames of the session's generation and %d of another; %d more were followed by a newer frame before their generation was read",
-		into.current, into.other, into.unread)
+	t.Logf("%s: %v", label, r)
+	t.Logf("%s: pictures: %s", label, r.Pictures())
+	t.Logf("%s: %s", label, r.FrameInto())
 	if err := r.Err(); err != nil {
-		t.Error(err)
+		t.Errorf("%s: %v", label, err)
 	}
 	switch {
-	case into.err != nil:
-		t.Errorf("FrameInto after Play: %v", into.err)
-	case into.other > 0:
-		t.Errorf("after Play returned FrameInto gave %d frames of another generation than the session's, the first of generation %d (Gen %d before Pause, %d after Play)",
-			into.other, into.otherGen, before, r.After)
-	case into.current == 0:
-		t.Errorf("FrameInto gave no frame of generation %d in the %v after Play returned", r.After, r.Since.Round(time.Millisecond))
+	case intoErr != nil:
+		t.Errorf("%s: FrameInto after Play: %v", label, intoErr)
+	case r.Given == 0:
+		t.Errorf("%s: FrameInto gave no frame in the %v after Play returned", label, r.Since.Round(time.Millisecond))
 	}
-}
-
-// intoCounts is what FrameInto gave while pollFrameInto called it.
-type intoCounts struct {
-	// current and other count the frames of the session's generation and
-	// of another, the first of generation otherGen. unread counts those
-	// whose generation could not be read, as a newer frame had come.
-	current, other, unread int
-	otherGen               uint64
-	err                    error
+	return r
 }
 
 // pollFrameInto calls FrameInto every 5 ms until stop is called, which
-// returns the counts. Each frame FrameInto gives is set against the
-// session's Gen as it is given. The frames are left in a picture of the
-// poll's own, which is let go when the poll ends.
-func (l *liveSession) pollFrameInto() (stop func() intoCounts) {
-	quit, result := make(chan struct{}), make(chan intoCounts, 1)
+// returns FrameInto's error if it gave one, and hands c each picture
+// FrameInto gives, to be judged by its pixels alone. FrameInto's copy is
+// byte-identical to the picture the frame callback got: the session
+// copies the frame for FrameInto as delivered, after Mirror if set, and
+// the callback hashes it before anything else touches it. The pictures
+// are left in one of the poll's own, which is let go when the poll ends.
+func (l *liveSession) pollFrameInto(c *pausecheck.Cycle) (stop func() error) {
+	quit, result := make(chan struct{}), make(chan error, 1)
 	go func() {
-		var c intoCounts
-		defer func() { result <- c }()
+		var err error
+		defer func() { result <- err }()
 		var dst image.RGBA
 		for {
-			got, err := l.FrameInto(&dst)
-			if err != nil {
-				c.err = err
+			var got bool
+			if got, err = l.FrameInto(&dst); err != nil {
 				return
 			}
 			if got {
-				gen, ok := l.givenGen()
-				switch {
-				case !ok:
-					c.unread++
-				case gen == l.Gen():
-					c.current++
-				default:
-					if c.other == 0 {
-						c.otherGen = gen
-					}
-					c.other++
-				}
+				c.Given(&dst)
 			}
 			select {
 			case <-quit:
@@ -595,22 +607,10 @@ func (l *liveSession) pollFrameInto() (stop func() intoCounts) {
 			}
 		}
 	}()
-	return func() intoCounts {
+	return func() error {
 		close(quit)
 		return <-result
 	}
-}
-
-// givenGen returns the generation of the frame FrameInto last gave, from
-// the session's frame slot, and false if the slot has kept a newer frame
-// since, whose generation it would read instead. FrameInto marks the frame
-// it gives as read and the slot counts each frame it keeps, so the two
-// counts are equal while the slot still holds that frame.
-func (l *liveSession) givenGen() (uint64, bool) {
-	k := &l.Session.frames
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	return k.gen, k.read == k.seq
 }
 
 // A session capped at 10 frames a second delivers about 30 frames in three
