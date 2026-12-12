@@ -89,7 +89,7 @@ func TestCyclePassesANewGeneration(t *testing.T) {
 			t.Errorf("%q does not say %q", s, want)
 		}
 	}
-	if p := r.Pictures(); !strings.Contains(p, "0 of the 2 frames after Play") || !strings.Contains(p, "2 from before the Pause") {
+	if p := r.Pictures(); !strings.Contains(p, "0 of the 2 pictures after Play") || !strings.Contains(p, "2 from before the Pause") {
 		t.Errorf("%q does not count the pictures", p)
 	}
 }
@@ -224,22 +224,22 @@ func TestCycleFailsAnOldPictureAfterPlay(t *testing.T) {
 		t.Fatalf("got %v, want a failure for a picture from before the Pause", err)
 	}
 	oneLine(t, err)
-	if p := r.Pictures(); !strings.Contains(p, "1 of the 2 frames after Play") {
+	if p := r.Pictures(); !strings.Contains(p, "1 of the 2 pictures after Play") {
 		t.Errorf("%q does not count the old picture", p)
 	}
 }
 
-// A camera that repeats frames, as with the lens covered, makes the
-// picture check say nothing rather than fail.
+// A camera that repeats frames that are not flat makes the picture check
+// say nothing rather than fail.
 func TestCycleSaysNothingOfPicturesFromARepeatingCamera(t *testing.T) {
 	w := New()
 	c := w.Cycle()
-	w.Frame(frame(1, 1, 0))
-	w.Frame(frame(1, 2, 0))
+	w.Frame(frame(1, 1, 9))
+	w.Frame(frame(1, 2, 9))
 	c.Pausing()
 	c.Played(1, func() uint64 { return 2 })
-	w.Frame(frame(2, 3, 0))
-	c.Given(frame(2, 3, 0).Image)
+	w.Frame(frame(2, 3, 9))
+	c.Given(frame(2, 3, 9).Image)
 	r := c.Result()
 	if !r.Repeated || r.OldPictures != 1 || r.GivenOld != 0 || r.GivenUnknown != 0 {
 		t.Fatalf("got %+v", r)
@@ -249,6 +249,92 @@ func TestCycleSaysNothingOfPicturesFromARepeatingCamera(t *testing.T) {
 	}
 	if p := r.Pictures(); !strings.Contains(p, "this camera repeated frames before the Pause, so the picture check says nothing") {
 		t.Errorf("%q does not say the check says nothing", p)
+	}
+}
+
+// black is an opaque black picture, as some cameras give at the start of
+// a stream.
+func black() *image.RGBA {
+	img := image.NewRGBA(image.Rect(0, 0, 64, 48))
+	for i := 3; i < len(img.Pix); i += 4 {
+		img.Pix[i] = 255
+	}
+	return img
+}
+
+// busy is a picture with no two sampled pixels alike, a different one for
+// each n below 256.
+func busy(n uint64) *image.RGBA {
+	img := image.NewRGBA(image.Rect(0, 0, 64, 48))
+	for i := range img.Pix {
+		img.Pix[i] = byte(uint64(i)*31 + n*7)
+	}
+	return img
+}
+
+// A camera that starts each stream with two identical black frames, one
+// of them inside the second kept before the Pause, passes: flat pictures
+// are left out of both sets, and of FrameInto's, and only counted.
+func TestCycleLeavesOutFlatPictures(t *testing.T) {
+	w := New()
+	var seq uint64
+	send := func(gen uint64, img *image.RGBA) {
+		seq++
+		w.Frame(ntmediabox.Frame{Gen: gen, Seq: seq, Image: img})
+	}
+	send(1, black())
+	c := w.Cycle()
+	send(1, black())
+	for range 28 {
+		send(1, busy(seq))
+	}
+	c.Pausing()
+	c.Played(1, func() uint64 { return 2 })
+	send(2, black())
+	send(2, black())
+	for range 28 {
+		send(2, busy(seq))
+	}
+	c.Given(black())
+	c.Given(busy(seq - 1))
+	r := c.Result()
+	if err := r.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if r.Repeated || r.Flat != 3 || r.GivenFlat != 1 || r.Given != 2 || r.BeforePictures != 28 || r.AfterPictures != 28 || r.OldPictures != 0 {
+		t.Fatalf("got %+v", r)
+	}
+	if p := r.Pictures(); !strings.Contains(p, "0 of the 28 pictures after Play") || !strings.Contains(p, "3 flat pictures left out") {
+		t.Errorf("%q does not count the pictures and the flat ones", p)
+	}
+	if s := r.FrameInto(); !strings.Contains(s, "1 flat picture left out") {
+		t.Errorf("%q does not count FrameInto's flat picture", s)
+	}
+}
+
+// A picture is flat when the pixels sampled across it are all the same.
+func TestFlat(t *testing.T) {
+	gray := image.NewRGBA(image.Rect(0, 0, 640, 480))
+	for i := range gray.Pix {
+		gray.Pix[i] = 128
+	}
+	spot := black()
+	spot.Pix[spot.PixOffset(12, 9)] = 255 // a sampled pixel: the grid falls at x 4, 12, … and y 3, 9, …
+	for _, c := range []struct {
+		name string
+		img  *image.RGBA
+		want bool
+	}{
+		{"black", black(), true},
+		{"gray", gray, true},
+		{"empty", image.NewRGBA(image.Rectangle{}), true},
+		{"busy", busy(1), false},
+		{"black with one sampled pixel red", spot, false},
+		{"a 4×2 picture", frame(1, 1, 1).Image, false},
+	} {
+		if got := flat(c.img); got != c.want {
+			t.Errorf("%s: flat %v, want %v", c.name, got, c.want)
+		}
 	}
 }
 

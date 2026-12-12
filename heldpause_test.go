@@ -82,6 +82,9 @@ func checkHeldPausePlay(t *testing.T, filter bool) {
 			c.Given(&dst)
 		}
 	}
+	// FrameInto's copy is made before the frame callback hashes the same
+	// frame, so give the callback time to finish the last one polled.
+	time.Sleep(50 * time.Millisecond)
 	r := c.Result()
 	t.Logf("%v; %s; %s; %s", r, r.Race(), r.Pictures(), r.FrameInto())
 	err = r.Err()

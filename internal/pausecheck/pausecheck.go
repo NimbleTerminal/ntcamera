@@ -164,19 +164,25 @@ type Cycle struct {
 	firstAfter  atomic.Int64
 	after       pictures
 	oldPictures atomic.Int64 // frames after Play whose picture is one from before the Pause
+	flat        atomic.Int64 // frames left out of both sets as flat
 
-	givenMu sync.Mutex
-	given   []uint64
+	givenMu   sync.Mutex
+	given     []uint64
+	givenFlat int64
 }
 
 func (c *Cycle) frame(f ntmediabox.Frame) {
 	if !c.played.Load() {
 		if c.keeping.Load() && f.Image != nil {
-			h := c.w.hash(f.Image)
-			if c.before.has(h) {
-				c.repeats.Add(1)
+			if flat(f.Image) {
+				c.flat.Add(1)
+			} else {
+				h := c.w.hash(f.Image)
+				if c.before.has(h) {
+					c.repeats.Add(1)
+				}
+				c.before.add(h)
 			}
-			c.before.add(h)
 		}
 	} else {
 		if gen := c.gen(); f.Gen != gen {
@@ -186,11 +192,15 @@ func (c *Cycle) frame(f ntmediabox.Frame) {
 			c.stale.Add(1)
 		}
 		if f.Image != nil {
-			h := c.w.hash(f.Image)
-			if c.before.has(h) {
-				c.oldPictures.Add(1)
+			if flat(f.Image) {
+				c.flat.Add(1)
+			} else {
+				h := c.w.hash(f.Image)
+				if c.before.has(h) {
+					c.oldPictures.Add(1)
+				}
+				c.after.add(h)
 			}
-			c.after.add(h)
 		}
 		if c.frames.Load() == 0 {
 			c.firstGen.Store(f.Gen)
@@ -281,12 +291,44 @@ func (c *Cycle) HoldAcrossPausePlay(s Commands, settle, limit time.Duration) err
 
 // Given records a picture FrameInto gave after Play, to be judged by
 // Result. Call it from one goroutine at a time, with the picture as
-// FrameInto left it.
+// FrameInto left it. A flat picture is only counted, as the cycle keeps
+// none.
 func (c *Cycle) Given(img *image.RGBA) {
+	if flat(img) {
+		c.givenMu.Lock()
+		c.givenFlat++
+		c.givenMu.Unlock()
+		return
+	}
 	h := c.w.hash(img)
 	c.givenMu.Lock()
 	c.given = append(c.given, h)
 	c.givenMu.Unlock()
+}
+
+// flat says whether img looks like one color: the 64 pixels sampled on an
+// 8 by 8 grid across it are all the same, as in the blank frames some
+// cameras give at the start of a stream, or with the lens covered. Such
+// pictures are left out of the comparison, since two of them can be
+// byte-identical without either being late. An empty picture is flat.
+func flat(img *image.RGBA) bool {
+	b := img.Rect
+	if b.Empty() {
+		return true
+	}
+	at := func(i, j int) [4]byte {
+		o := img.PixOffset(b.Min.X+(2*i+1)*b.Dx()/16, b.Min.Y+(2*j+1)*b.Dy()/16)
+		return [4]byte(img.Pix[o : o+4])
+	}
+	first := at(0, 0)
+	for j := range 8 {
+		for i := range 8 {
+			if at(i, j) != first {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // Result is what a cycle has seen.
@@ -317,8 +359,13 @@ type Result struct {
 	Repeated, Full              bool
 	// Given counts the pictures FrameInto gave after Play, GivenOld those
 	// the same as one from before the Pause, unless Repeated, and
-	// GivenUnknown those the frame callback did not get after Play.
+	// GivenUnknown those the frame callback did not get after Play; flat
+	// ones are neither.
 	Given, GivenOld, GivenUnknown int64
+	// Flat counts the frames, before the Pause and after Play, and
+	// GivenFlat the pictures FrameInto gave, that were left out as flat
+	// (see flat). AfterPictures counts the pictures kept after Play.
+	Flat, GivenFlat, AfterPictures int64
 }
 
 // Result returns what the cycle has seen so far.
@@ -326,6 +373,7 @@ func (c *Cycle) Result() Result {
 	r := Result{Held: c.isHeld, HeldSeq: c.heldSeq}
 	r.BeforePictures = c.before.n.Load()
 	r.Repeated = c.repeats.Load() > 0
+	r.Flat = c.flat.Load()
 	if !c.played.Load() {
 		return r
 	}
@@ -338,9 +386,11 @@ func (c *Cycle) Result() Result {
 		r.FirstAfterPlay = time.Duration(c.firstAfter.Load())
 	}
 	r.OldPictures = c.oldPictures.Load()
+	r.AfterPictures = c.after.n.Load()
 	r.Full = c.after.full.Load()
 	c.givenMu.Lock()
 	given := c.given
+	r.Given, r.GivenFlat = c.givenFlat, c.givenFlat
 	c.givenMu.Unlock()
 	for _, h := range given {
 		r.Given++
@@ -396,19 +446,28 @@ func (r Result) String() string {
 // Pictures says in one line how the pictures after Play compare with those
 // from before the Pause, in counts only.
 func (r Result) Pictures() string {
+	flat := ""
+	if r.Flat > 0 {
+		flat = fmt.Sprintf("; %d flat %s left out", r.Flat, plural(r.Flat, "picture", "pictures"))
+	}
 	switch {
 	case r.BeforePictures == 0:
-		return "no picture was kept from before the Pause, so the picture check says nothing"
+		return "no picture was kept from before the Pause, so the picture check says nothing" + flat
 	case r.Repeated:
-		return "this camera repeated frames before the Pause, so the picture check says nothing"
+		return "this camera repeated frames before the Pause, so the picture check says nothing" + flat
 	}
 	s := fmt.Sprintf("%d of the %d %s after Play byte-identical to one of the %d from before the Pause",
-		r.OldPictures, r.Frames, plural(r.Frames, "frame", "frames"), r.BeforePictures)
+		r.OldPictures, r.AfterPictures, plural(r.AfterPictures, "picture", "pictures"), r.BeforePictures)
 	if r.Full {
 		s += "; more frames came after Play than are kept"
 	}
-	return s
+	return s + flat
 }
+
+// Compared says whether the pictures after Play were compared with some
+// from before the Pause: some were kept, and the camera did not repeat
+// frames.
+func (r Result) Compared() bool { return r.BeforePictures > 0 && !r.Repeated }
 
 // Race says in one line whether a frame was on its way across the Pause
 // and the Play of a cycle that held one: the backend numbers every frame
@@ -432,8 +491,9 @@ func (r Result) Race() string {
 
 // FrameInto says in one line what FrameInto gave after Play, in counts.
 func (r Result) FrameInto() string {
-	return fmt.Sprintf("FrameInto gave %d %s after Play: %d the frame callback got after Play, %d byte-identical to frames from before the Pause, %d it did not get",
-		r.Given, plural(r.Given, "picture", "pictures"), r.Given-r.GivenOld-r.GivenUnknown, r.GivenOld, r.GivenUnknown)
+	return fmt.Sprintf("FrameInto gave %d %s after Play: %d the frame callback got after Play, %d byte-identical to frames from before the Pause, %d it did not get, %d flat %s left out",
+		r.Given, plural(r.Given, "picture", "pictures"), r.Given-r.GivenOld-r.GivenUnknown-r.GivenFlat, r.GivenOld, r.GivenUnknown,
+		r.GivenFlat, plural(r.GivenFlat, "picture", "pictures"))
 }
 
 // Waited is what WaitState saw.
