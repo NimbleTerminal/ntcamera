@@ -70,7 +70,7 @@ tasks:
       - go test -mod=readonly -run '^TestConfinedCamera$' -count=1 -v .
 
   test-linux-pause:
-    desc: Pause and play a camera through the confined Linux worker in its own process and check that Play starts a new generation with no older frame after it (-- -device videoN)
+    desc: Pause and play a camera through the confined Linux worker in its own process, once with a frame held across them, and check each Play's generation and pictures against those from before the Pause (-- -device videoN). Not yet run
     platforms: [linux/amd64, linux/arm64]
     cmds:
       - task: demo-linux-helpers
@@ -122,7 +122,7 @@ tasks:
       - ./bin/CameraLab.app/Contents/MacOS/cameralab -check-camera {{.CLI_ARGS}}
 
   test-macos-pause:
-    desc: Pause and play the camera through the confined macOS worker and check that Play starts a new generation with no older frame after it
+    desc: Pause and play the camera through the confined macOS worker, once with a frame held across them, and check each Play's generation and pictures against those from before the Pause. Not yet run
     platforms: [darwin]
     cmds:
       - task: build-macos-demo
