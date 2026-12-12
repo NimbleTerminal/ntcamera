@@ -47,9 +47,12 @@ The worker asks for video authorization on the first capture. While the prompt i
 ```sh
 task test-macos-worker   # the signed worker under the sandbox, with capture paused, and the camera permission read
 task test-macos-camera   # asks for the camera and receives two frames
+task test-macos-pause    # pauses and plays the camera and checks the new generation
 ```
 
 The first lists cameras and never turns one on. The second turns the camera on briefly and discards the frames after checking their size.
+
+The third runs Camera Lab with `-check-pause`, through the worker in its own process. It waits for frames, calls `Pause`, waits for `Paused`, stays paused for two seconds, and calls `Play`. It prints how long the first frame took after the session started and after `Play` returned, how long `Paused` and `Playing` took, whether `State` read `Loading` before `Playing`, and the frames after `Play` by generation, then a line that starts `PASS`. It fails, with one line that starts `FAIL`, if `Play` leaves `Gen` unchanged, if the frame callback gets a frame of another generation than the session's after `Play` returns, or if no frame comes within 10 seconds of `Play`. It counts the frames and keeps none. Pass `-- -device ID` for a camera other than the default. It has not yet run; see [Limits](../limits/#not-checked). `task test-linux-pause` runs the same check with the Linux worker.
 
 ## What is pending
 

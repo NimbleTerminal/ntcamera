@@ -260,7 +260,7 @@ The default tests use an in-memory media connection, packed scanlines, and a moc
 task test-linux-camera MODE=video0.YUYV.640x480
 ```
 
-On a Mac, `task test-macos-worker` builds the app and checks the signed worker handshake, paused state and camera permission read under ntconfine. To request camera permission and receive two 640×480 RGBA frames, run `task test-macos-camera`. Both checks use the terminal. The hardware check discards the frames after validating their size.
+On a Mac, `task test-macos-worker` builds the app and checks the signed worker handshake, paused state and camera permission read under ntconfine. To request camera permission and receive two 640×480 RGBA frames, run `task test-macos-camera`. Both checks use the terminal. The hardware check discards the frames after validating their size. `task test-macos-pause`, and `task test-linux-pause` on Linux, pause and play the camera through the worker in its own process and fail if `Play` leaves `Gen` unchanged, if a frame of an older generation reaches the callback after it, or if no frame comes within 10 seconds; neither has run yet. [macOS](https://nimbleterminal.github.io/ntcamera/docs/guide/macos/#check-it)
 
 ## License
 
