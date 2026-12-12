@@ -50,7 +50,7 @@ func TestWatchPassesANewGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := r.String()
-	for _, want := range []string{"first frame", "Gen 1 before Pause, 2 after Play", "of generation 2", "2 frames after Play, 0 of another generation"} {
+	for _, want := range []string{"Gen 1 before Pause, 2 after Play", "first frame after Play", "of generation 2", "2 frames after Play, 0 of another generation"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("%q does not say %q", s, want)
 		}
@@ -223,9 +223,35 @@ func TestWaitStateStopsAtAFailure(t *testing.T) {
 	}
 }
 
+func TestStateName(t *testing.T) {
+	for state, want := range map[ntmediabox.State]string{
+		ntmediabox.Idle: "Idle", ntmediabox.Loading: "Loading", ntmediabox.Buffering: "Buffering", ntmediabox.Playing: "Playing",
+		ntmediabox.Paused: "Paused", ntmediabox.Ended: "Ended", ntmediabox.Failed: "Failed", 99: "state 99",
+	} {
+		if got := StateName(state); got != want {
+			t.Errorf("StateName(%d) = %q, want %q", int(state), got, want)
+		}
+	}
+}
+
 func TestWaitStateGivesUp(t *testing.T) {
 	got := WaitState(states(ntmediabox.Playing), ntmediabox.Paused, 30*time.Millisecond)
-	if got.State != ntmediabox.Playing || got.After < 30*time.Millisecond {
+	if got.State != ntmediabox.Playing || got.Took < 30*time.Millisecond {
 		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestWaitedDescribe(t *testing.T) {
+	for _, c := range []struct {
+		w    Waited
+		want string
+	}{
+		{Waited{Loading: true, State: ntmediabox.Playing, Took: 120 * time.Millisecond}, "after Play returned, State read Loading, then Playing after 120ms"},
+		{Waited{State: ntmediabox.Playing, Took: time.Millisecond}, "after Play returned, State read Playing after 1ms, with no Loading seen"},
+		{Waited{Loading: true, State: ntmediabox.Loading, Took: 10 * time.Second}, "after Play returned, State still read Loading after 10s"},
+	} {
+		if got := c.w.Describe("Play"); got != c.want {
+			t.Errorf("got %q, want %q", got, c.want)
+		}
 	}
 }

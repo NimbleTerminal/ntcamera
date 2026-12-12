@@ -65,6 +65,9 @@ func capture(parent context.Context, device string, frame func(*image.RGBA)) err
 	}
 }
 
+// checkPause is native only: main offers -check-pause only in a terminal.
+func checkPause(string) error { return errors.New("-check-pause needs a native build") }
+
 func cameraMessage(err error) string {
 	var refused *browser.Error
 	switch {

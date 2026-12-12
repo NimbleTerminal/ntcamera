@@ -17,7 +17,9 @@ import (
 
 const nativeTerminal = true
 
-func capture(ctx context.Context, device string, frame func(*image.RGBA)) error {
+// nativeMode is the mode Camera Lab captures in, 640×480 from device or
+// the default camera, and the box its frames are fitted into.
+func nativeMode(ctx context.Context, device string) (ntcamera.Mode, image.Point, error) {
 	format, defaultDevice := "YUYV", "video0"
 	if runtime.GOOS == "darwin" {
 		format, defaultDevice = "BGRA", "default"
@@ -30,13 +32,21 @@ func capture(ctx context.Context, device string, frame func(*image.RGBA)) error 
 	if runtime.GOOS == "linux" {
 		ranges, err := ntcamera.ListModes(ctx, ntcamera.WorkerConfig{}, device)
 		if err != nil {
-			return err
+			return ntcamera.Mode{}, image.Point{}, err
 		}
 		// Drivers may support exact S_FMT requests without reporting sizes.
 		// Keep the original explicit mode as a fallback for those drivers.
 		if chosen, ok := ntcamera.ChooseMode(device, ranges, box); ok {
 			mode = chosen
 		}
+	}
+	return mode, box, nil
+}
+
+func capture(ctx context.Context, device string, frame func(*image.RGBA)) error {
+	mode, box, err := nativeMode(ctx, device)
+	if err != nil {
+		return err
 	}
 	failed := make(chan error, 1)
 	c, err := ntcamera.StartSession(ntcamera.WorkerConfig{}, mode, box, func(s ntmediabox.Status) {

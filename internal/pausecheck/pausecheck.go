@@ -147,13 +147,10 @@ func (r Result) Err() error {
 	return nil
 }
 
-// String gives the timings and counts in one line.
+// String gives what came after Play, with its timings and counts, in one
+// line. The time to the first frame is FirstFrame's alone.
 func (r Result) String() string {
-	s := "no frame"
-	if r.Started {
-		s = fmt.Sprintf("first frame %v after the session started", round(r.FirstFrame))
-	}
-	s += fmt.Sprintf("; Gen %d before Pause, %d after Play", r.Before, r.After)
+	s := fmt.Sprintf("Gen %d before Pause, %d after Play", r.Before, r.After)
 	if r.Frames == 0 {
 		return s + fmt.Sprintf("; no frame in the %v after Play returned", round(r.Since))
 	}
@@ -165,9 +162,9 @@ func (r Result) String() string {
 type Waited struct {
 	// Loading says the state read Loading at least once.
 	Loading bool
-	// State is the state read last, After the call began.
+	// State is the state read last, Took after WaitState began.
 	State ntmediabox.State
-	After time.Duration
+	Took  time.Duration
 }
 
 // WaitState reads state every millisecond until it reads want or Failed,
@@ -179,15 +176,40 @@ func WaitState(state func() ntmediabox.State, want ntmediabox.State, limit time.
 	var w Waited
 	for {
 		w.State = state()
-		w.After = time.Since(start)
+		w.Took = time.Since(start)
 		if w.State == ntmediabox.Loading {
 			w.Loading = true
 		}
-		if w.State == want || w.State == ntmediabox.Failed || w.After >= limit {
+		if w.State == want || w.State == ntmediabox.Failed || w.Took >= limit {
 			return w
 		}
 		time.Sleep(time.Millisecond)
 	}
+}
+
+// Describe says in one line what State did after call returned, for a
+// WaitState begun then: what it read last and when, and whether it read
+// Loading before that.
+func (w Waited) Describe(call string) string {
+	switch {
+	case w.Loading && w.State != ntmediabox.Loading:
+		return fmt.Sprintf("after %s returned, State read Loading, then %s after %v", call, StateName(w.State), round(w.Took))
+	case w.Loading:
+		return fmt.Sprintf("after %s returned, State still read Loading after %v", call, round(w.Took))
+	}
+	return fmt.Sprintf("after %s returned, State read %s after %v, with no Loading seen", call, StateName(w.State), round(w.Took))
+}
+
+// StateName names a state, which ntmediabox gives only as a number.
+func StateName(s ntmediabox.State) string {
+	names := [...]string{
+		ntmediabox.Idle: "Idle", ntmediabox.Loading: "Loading", ntmediabox.Buffering: "Buffering", ntmediabox.Playing: "Playing",
+		ntmediabox.Paused: "Paused", ntmediabox.Ended: "Ended", ntmediabox.Failed: "Failed",
+	}
+	if s >= 0 && int(s) < len(names) {
+		return names[s]
+	}
+	return fmt.Sprintf("state %d", int(s))
 }
 
 func round(d time.Duration) time.Duration { return d.Round(time.Millisecond) }
