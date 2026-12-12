@@ -69,6 +69,14 @@ tasks:
       - task: demo-linux-helpers
       - go test -mod=readonly -run '^TestConfinedCamera$' -count=1 -v .
 
+  test-linux-pause:
+    desc: Pause and play a camera through the confined Linux worker in its own process and check that Play starts a new generation with no older frame after it (-- -device videoN)
+    platforms: [linux/amd64, linux/arm64]
+    cmds:
+      - task: demo-linux-helpers
+      - go -C examples/cameralab build -mod=readonly -o ../../bin/cameralab .
+      - ./bin/cameralab -check-pause {{.CLI_ARGS}}
+
   ios-bridge:
     desc: Build only the iOS Swift capture bridge for SDK=iphoneos (default) or SDK=iphonesimulator into OUT and print its path
     platforms: [darwin]
@@ -112,6 +120,13 @@ tasks:
     cmds:
       - task: build-macos-demo
       - ./bin/CameraLab.app/Contents/MacOS/cameralab -check-camera {{.CLI_ARGS}}
+
+  test-macos-pause:
+    desc: Pause and play the camera through the confined macOS worker and check that Play starts a new generation with no older frame after it
+    platforms: [darwin]
+    cmds:
+      - task: build-macos-demo
+      - ./bin/CameraLab.app/Contents/MacOS/cameralab -check-pause {{.CLI_ARGS}}
 
   demo-web:
     desc: Build the Camera Lab WASM app and Booba static host
