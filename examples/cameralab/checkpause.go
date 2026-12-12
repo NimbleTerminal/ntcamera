@@ -43,7 +43,7 @@ func checkPause(device string) error {
 		start: func(onStatus func(ntmediabox.Status), onFrame func(ntmediabox.Frame)) (*ntcamera.Session, error) {
 			return ntcamera.StartSession(ntcamera.WorkerConfig{}, mode, box, onStatus, onFrame)
 		},
-		first: 90 * time.Second, keep: time.Second, paused: 2 * time.Second, settle: 150 * time.Millisecond,
+		first: 90 * time.Second, warm: 2 * time.Second, keep: time.Second, paused: 2 * time.Second, settle: 150 * time.Millisecond,
 		limit: 10 * time.Second, after: time.Second,
 		out: os.Stdout,
 	}.run()
@@ -54,14 +54,17 @@ type pauseCheck struct {
 	// start starts a session with the check's callbacks.
 	start func(onStatus func(ntmediabox.Status), onFrame func(ntmediabox.Frame)) (*ntcamera.Session, error)
 	// first bounds the wait for the first frame, which can include the
-	// permission prompt. keep is how long pictures are kept before each
+	// permission prompt. warm is how long the stream runs before the first
+	// cycle, so frames a camera gives at the start of a stream are not
+	// kept as from before the Pause. keep is how long pictures are kept
+	// before each
 	// Pause. paused is how long the camera stays paused the first time.
 	// settle is how long a frame is held before Pause the second time, for
 	// the worker to take the next one. limit bounds the wait for Paused
 	// after Pause, and for Playing and a frame after Play. after is how
 	// long frames are watched once the first one after Play has come.
-	first, keep, paused, settle, limit, after time.Duration
-	out                                       io.Writer
+	first, warm, keep, paused, settle, limit, after time.Duration
+	out                                             io.Writer
 }
 
 func (c pauseCheck) run() error {
@@ -116,7 +119,10 @@ func (c pauseCheck) run() error {
 	first, _ := w.FirstFrame()
 	fmt.Fprintf(c.out, "First frame %v after the session started.\n", first.Round(time.Millisecond))
 
-	// A real stop and start.
+	// A real stop and start, once the stream has warmed up.
+	if _, err := wait(nil, c.warm); err != nil {
+		return err
+	}
 	cycle := w.Cycle()
 	if _, err := wait(nil, c.keep); err != nil {
 		return err
@@ -168,8 +174,21 @@ func (c pauseCheck) run() error {
 	if err := h.Err(); err != nil {
 		return err
 	}
-	fmt.Fprintf(c.out, "PASS: each Play after Pause started a new generation (%d, then %d), and no frame of another generation or picture from before the Pause reached the frame callback after it.\n", r.After, h.After)
+	fmt.Fprintf(c.out, "PASS: each Play after Pause started a new generation (%d, then %d), and no frame of another generation reached the frame callback after it; pictures: %s in the first cycle, %s in the held one.\n",
+		r.After, h.After, pictureVerdict(r), pictureVerdict(h))
 	return nil
+}
+
+// pictureVerdict says in a few words what the picture check found in a
+// cycle that passed, or why it said nothing.
+func pictureVerdict(r pausecheck.Result) string {
+	switch {
+	case r.Compared():
+		return "none from before the Pause"
+	case r.BeforePictures == 0:
+		return "not compared, as no picture was kept from before the Pause"
+	}
+	return "not compared, as the camera repeated frames before the Pause"
 }
 
 // notReached says, in one line, that State did not read want after call,

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"nimbleterminal.dev/ntcamera"
+	"nimbleterminal.dev/ntcamera/internal/pausecheck"
 	"nimbleterminal.dev/ntmediabox"
 )
 
@@ -27,7 +28,7 @@ func syntheticPause(out *strings.Builder, wrap func(s *atomic.Pointer[ntcamera.S
 			session.Store(s)
 			return s, err
 		},
-		first: 5 * time.Second, keep: 150 * time.Millisecond, paused: 100 * time.Millisecond, settle: 100 * time.Millisecond,
+		first: 5 * time.Second, warm: 150 * time.Millisecond, keep: 150 * time.Millisecond, paused: 100 * time.Millisecond, settle: 100 * time.Millisecond,
 		limit: time.Second, after: 200 * time.Millisecond,
 		out: out,
 	}
@@ -124,5 +125,72 @@ func TestCheckPauseFailsAPictureFromBeforeThePause(t *testing.T) {
 	t.Log(err)
 	if err == nil || !strings.Contains(err.Error(), "byte-identical") {
 		t.Fatalf("got %v, want a failure for a picture from before the Pause\n%s", err, out.String())
+	}
+}
+
+// Some cameras start each stream with a short run of identical frames,
+// blank or not. They must not fail the check as pictures from before the
+// Pause: flat ones are left out, and the first cycle begins only once the
+// stream has warmed up, so the start of the first stream is not kept. The
+// wrapper makes the first two frames of each generation the same picture.
+func TestCheckPausePassesWithTheSameFramesAtEachStart(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		start func(image.Rectangle) *image.RGBA
+		want  string
+	}{
+		{"black", func(r image.Rectangle) *image.RGBA {
+			img := image.NewRGBA(r)
+			for i := 3; i < len(img.Pix); i += 4 {
+				img.Pix[i] = 255
+			}
+			return img
+		}, "flat pictures left out"},
+		{"the same picture", func(r image.Rectangle) *image.RGBA {
+			img := image.NewRGBA(r)
+			for i := range img.Pix {
+				img.Pix[i] = byte(i * 31)
+			}
+			return img
+		}, "PASS"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var out strings.Builder
+			err := syntheticPause(&out, func(_ *atomic.Pointer[ntcamera.Session], onStatus func(ntmediabox.Status), onFrame func(ntmediabox.Frame)) (func(ntmediabox.Status), func(ntmediabox.Frame)) {
+				var gen uint64
+				var n int
+				return onStatus, func(f ntmediabox.Frame) {
+					if f.Gen != gen {
+						gen, n = f.Gen, 0
+					}
+					if n++; n <= 2 {
+						f.Image = c.start(f.Image.Rect)
+					}
+					onFrame(f)
+				}
+			}).run()
+			if err != nil {
+				t.Fatalf("%v\n%s", err, out.String())
+			}
+			if !strings.Contains(out.String(), c.want) {
+				t.Errorf("the output does not say %q:\n%s", c.want, out.String())
+			}
+		})
+	}
+}
+
+// The pass says whether the pictures were compared, and if not, why.
+func TestPictureVerdict(t *testing.T) {
+	for _, c := range []struct {
+		r    pausecheck.Result
+		want string
+	}{
+		{pausecheck.Result{BeforePictures: 30}, "none from before the Pause"},
+		{pausecheck.Result{BeforePictures: 30, Repeated: true}, "not compared, as the camera repeated frames before the Pause"},
+		{pausecheck.Result{Flat: 30}, "not compared, as no picture was kept from before the Pause"},
+	} {
+		if got := pictureVerdict(c.r); got != c.want {
+			t.Errorf("%+v: got %q, want %q", c.r, got, c.want)
+		}
 	}
 }
