@@ -678,6 +678,7 @@ func TestIOSMultitasking(t *testing.T) {
 		{"Close the other app or make Camera Check full screen again.", 25 * time.Second},
 	}
 	start := ioscheck.Interruptions()
+	judged := 0 // whole seconds the interruption rows were checked
 	for i, step := range steps {
 		t.Logf("step %d: %s", i+1, step.text)
 		for left := step.wait; left > 0; left -= time.Second {
@@ -697,6 +698,7 @@ func TestIOSMultitasking(t *testing.T) {
 			// session reads Playing, delivers no frames, bar one taken just
 			// before the interruption, and says it is interrupted.
 			if wasInterrupted && ioscheck.Interrupted() && ioscheck.Interruptions() == count {
+				judged++
 				if state != ntmediabox.Playing {
 					t.Errorf("an interrupted session reads %v, not Playing", state)
 				}
@@ -711,7 +713,11 @@ func TestIOSMultitasking(t *testing.T) {
 	}
 	if ioscheck.Interruptions() == start {
 		t.Log("iOS did not interrupt capture during the steps, so the interruption rows were not exercised")
-	} else if ioscheck.Interrupted() {
+	} else {
+		t.Logf("iOS interrupted capture %d times; the interruption rows were checked for %d whole seconds",
+			ioscheck.Interruptions()-start, judged)
+	}
+	if ioscheck.Interrupted() {
 		t.Errorf("capture is still interrupted after the app was alone again; state %v", l.State())
 	} else if reported := l.Interruption(); reported != NotInterrupted {
 		t.Errorf("session.Interruption reads %q after the interruption ended", reported)

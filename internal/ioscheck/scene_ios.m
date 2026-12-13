@@ -267,7 +267,10 @@ static void observeSessions(void) {
                     usingBlock:^(NSNotification *note) {
         [sessionLock lock];
         [runningSessions removeObject:[NSValue valueWithNonretainedObject:note.object]];
-        interrupted = NO;
+        // An interrupted session stops running at once: iOS posts the
+        // interruption and then the stop, at the same time. Clearing the flag
+        // here would end every interruption as it began. An interruption ends
+        // with its own notice, or with the next start.
         [sessionLock unlock];
         sessionEvent(@"capture session stopped running");
     }];
