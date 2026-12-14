@@ -411,8 +411,8 @@ public func cameraPosition(_ ptr: UnsafeMutableRawPointer) -> Int32 {
 // orientation, a UIInterfaceOrientation raw value (-1 until the main queue
 // first answers after a prime, 0 when it finds no window scene), and from
 // AVFoundation's rotation coordinator for the camera its angle relative to
-// that interface orientation, on iOS 27 and later, which Go turns the frame
-// by, and its horizon-level capture angle, on iOS 17 and later, which
+// that interface orientation, on iOS 27 and later with a bridge built
+// with the iOS 27 SDK, which Go turns the frame by, and its horizon-level capture angle, on iOS 17 and later, which
 // follows gravity and is only reported. UIKit and the coordinator are
 // touched only on the main queue, where the coordinator delivers its
 // updates, and the coordinator is let go there too. A reader on another
@@ -499,6 +499,10 @@ private final class CameraOrientation {
                 coordinator = rotation
             }
             horizon = degrees(rotation.videoRotationAngleForHorizonLevelCapture)
+            // The angle for the interface is in the iOS 27 SDK, which
+            // comes with Swift 6.4 (Xcode 27). Built with an older SDK
+            // the bridge never reads it, and Go turns by the table.
+#if compiler(>=6.4)
             if #available(iOS 27.0, *) {
                 // AVCaptureVideoOrientation and UIInterfaceOrientation
                 // number the four orientations alike. An unknown interface
@@ -506,6 +510,7 @@ private final class CameraOrientation {
                 let toward = AVCaptureVideoOrientation(rawValue: interface) ?? .portrait
                 relative = degrees(rotation.videoRotationAngleRelative(toDeviceOrientation: toward))
             }
+#endif
         }
         lock.lock()
         if generation == asked {

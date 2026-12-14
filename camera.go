@@ -176,7 +176,10 @@ type SessionOptions struct {
 	// it comes from a fixed table that assumes cameras mounted as phones
 	// long had them, which is wrong for some newer ones, such as the
 	// iPhone 17 Pro Max's front camera; no device on those versions has
-	// been tried. CaptureInfo's TurnSource says which rule turned a frame.
+	// been tried. The coordinator's turn needs the Swift bridge built with
+	// the iOS 27 SDK (Xcode 27); one built with an older SDK turns by the
+	// table on every version. CaptureInfo's TurnSource says which rule
+	// turned a frame.
 	// A front or back camera's frame is usually portrait in a portrait
 	// interface and landscape in a landscape one, and its size can change
 	// when the interface turns. An external camera's frames are left as
