@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## Unreleased
+
+- Require ntmediabox v0.4.0. The media protocol is unchanged. The message that carries a frame is now written without a buffer of its own.
+
 ## v0.3.1 (2026-12-15)
 
 A dependency update. The exported API and the wire protocol are unchanged.

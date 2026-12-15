@@ -145,7 +145,7 @@ for {
 
 ## Media protocol
 
-ntcamera uses the ntmediabox v0.3.0 media protocol unchanged. The helper calls `ntmediabox.Serve` with a decoder factory. The client sends controls on fd 3 and receives interleaved status changes and pushed RGBA frames on the same connection.
+ntcamera uses the ntmediabox v0.4.0 media protocol unchanged. The helper calls `ntmediabox.Serve` with a decoder factory. The client sends controls on fd 3 and receives interleaved status changes and pushed RGBA frames on the same connection.
 
 | Client operation | Camera behavior |
 | --- | --- |
@@ -159,7 +159,7 @@ ntcamera uses the ntmediabox v0.3.0 media protocol unchanged. The helper calls `
 
 To change capture format or resolution, call `Mode.OpenRequest` followed by `client.OpenMedia(req)`. Send `Resize` when the desired presentation size changes. Switching physical cameras requires closing the client and starting a helper for the new device. A received name can only select the descriptor granted at launch.
 
-`Serve` polls the decoder at 30 Hz. A nonblocking dequeue returns no pixels when there is no sample. A successful dequeue produces tightly packed RGBA8 and the protocol adds command generation and frame sequence. Hosts that reopen a mode or stop should discard queued frames with an old `Gen`. Transport bounds and terminal-string sanitization stay in ntmediabox. The wire ceiling is 4096 pixels per side. [Media protocol source](https://github.com/NimbleTerminal/ntmediabox/blob/v0.3.0/pkg/mediabox/mediaproc.go)
+`Serve` polls the decoder at 30 Hz. A nonblocking dequeue returns no pixels when there is no sample. A successful dequeue produces tightly packed RGBA8 and the protocol adds command generation and frame sequence. Hosts that reopen a mode or stop should discard queued frames with an old `Gen`. Transport bounds and terminal-string sanitization stay in ntmediabox. The wire ceiling is 4096 pixels per side. [Media protocol source](https://github.com/NimbleTerminal/ntmediabox/blob/v0.4.0/pkg/mediabox/mediaproc.go)
 
 ## Camera Lab demo
 

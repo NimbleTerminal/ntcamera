@@ -12,7 +12,7 @@ require (
 	nimbleterminal.dev/ntcamera v0.0.0
 	nimbleterminal.dev/ntgpuimage v0.7.0
 	nimbleterminal.dev/ntimgui v0.4.0
-	nimbleterminal.dev/ntmediabox v0.3.0
+	nimbleterminal.dev/ntmediabox v0.4.0
 	nimbleterminal.dev/ntpicture v0.3.1
 )
 
@@ -43,7 +43,7 @@ require (
 	nimbleterminal.dev/ntcanvas v0.3.1 // indirect
 	nimbleterminal.dev/ntconfine v0.4.0 // indirect
 	nimbleterminal.dev/ntconfine/pkg/confine v0.4.0 // indirect
-	nimbleterminal.dev/ntmediabox/pkg/mediabox v0.3.0 // indirect
+	nimbleterminal.dev/ntmediabox/pkg/mediabox v0.4.0 // indirect
 )
 
 replace nimbleterminal.dev/ntcamera => ../..
