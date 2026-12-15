@@ -226,6 +226,26 @@ type captureOptions struct {
 	// signals receives what a backend in this process can report beside
 	// the media protocol. It is nil for Start.
 	signals *backendSignals
+	// lend says the session has no frame callback, so the client may
+	// lend it one picture for every frame (see clientOptions).
+	lend bool
+}
+
+// clientOptions are the client's options for a backend, with onFrame as
+// its frame callback. With lend the client lends one picture for every
+// frame, valid only until onFrame returns, and clears it once onFrame is
+// done with it, kept or dropped, so no frame stays there between frames.
+func (o captureOptions) clientOptions(onStatus func(ntmediabox.Status), onFrame func(ntmediabox.Frame), onKill func()) ntmediabox.ClientOptions {
+	if o.lend && onFrame != nil {
+		use := onFrame
+		onFrame = func(f ntmediabox.Frame) {
+			use(f)
+			if f.Image != nil {
+				clear(f.Image.Pix)
+			}
+		}
+	}
+	return ntmediabox.ClientOptions{OnStatus: onStatus, OnFrame: onFrame, OnKill: onKill, LendFrames: o.lend}
 }
 
 // helperFunc starts a backend for mode and returns the host's client.
@@ -245,7 +265,7 @@ func startSession(helper helperFunc, cfg WorkerConfig, mode Mode, opts SessionOp
 	s := newSession(mode)
 	s.onFrame, s.mirror = onFrame, opts.Mirror
 	s.signals.sent.Store(1) // the first open, which startClient sends
-	capture := captureOptions{upright: opts.Upright, frameInterval: interval, signals: s.signals}
+	capture := captureOptions{upright: opts.Upright, frameInterval: interval, signals: s.signals, lend: onFrame == nil}
 	client, err := startClient(helper, cfg, mode, opts.output(mode), capture, s.observe(onStatus), s.deliver)
 	if err != nil {
 		return nil, err

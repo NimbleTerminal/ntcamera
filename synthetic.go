@@ -214,12 +214,12 @@ func startInProcess(device string, cam capture, opts captureOptions, onStatus fu
 		defer backend.Close()
 		_ = serveWith(backend, device, cam, opts)
 	}()
-	return ntmediabox.NewClientWithKill(host, onStatus, onFrame, func() {
+	return ntmediabox.NewClientWithOptions(host, opts.clientOptions(onStatus, onFrame, func() {
 		if h, ok := cam.(holder); ok {
 			h.end()
 		}
 		<-done
-	})
+	}))
 }
 
 // holder is a camera that can hold a frame on its way, which it lets go,

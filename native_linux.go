@@ -24,7 +24,7 @@ func startHelper(cfg WorkerConfig, mode Mode, opts captureOptions, onStatus func
 		return nil, err
 	}
 	defer file.Close()
-	client, _, err := ntmediabox.StartMediaHelper(cfgHelper, onStatus, opts.hostPaced(onFrame))
+	client, _, err := ntmediabox.StartMediaHelperWithOptions(cfgHelper, opts.clientOptions(onStatus, opts.hostPaced(onFrame), nil))
 	return client, err
 }
 

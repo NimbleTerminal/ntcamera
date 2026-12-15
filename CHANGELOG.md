@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Require ntmediabox v0.4.0. The media protocol is unchanged. The message that carries a frame is now written without a buffer of its own.
+- A native session with no frame callback borrows one picture from ntmediabox for every frame, so a program that takes frames only through `session.FrameInto` allocates no memory the size of a frame for each. With a callback, each frame is still a new picture that the callback owns. The session clears the borrowed picture once it has handled each frame, and now zeroes the copy it keeps for `FrameInto` on `Pause`, `Stop`, `Reconfigure` and `Close` with or without a callback.
 
 ## v0.3.1 (2026-12-15)
 

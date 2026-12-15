@@ -18,7 +18,7 @@ func startHelper(cfg WorkerConfig, mode Mode, opts captureOptions, onStatus func
 	if err != nil {
 		return nil, err
 	}
-	client, _, err := ntmediabox.StartMediaHelper(config, onStatus, opts.hostPaced(onFrame))
+	client, _, err := ntmediabox.StartMediaHelperWithOptions(config, opts.clientOptions(onStatus, opts.hostPaced(onFrame), nil))
 	return client, err
 }
 

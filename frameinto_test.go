@@ -795,6 +795,113 @@ func TestFrameIntoCopyingAllocatesNothing(t *testing.T) {
 	}
 }
 
+// A session without a frame callback borrows each frame from ntmediabox,
+// one picture for them all, copies what FrameInto needs, and clears the
+// borrowed picture once done with it, so no frame stays there while the
+// camera is paused. A session with a callback does not borrow: the
+// callback owns each picture.
+func TestASessionWithoutACallbackBorrowsFrames(t *testing.T) {
+	cam := newStepCamera()
+	var mu sync.Mutex
+	var borrowed []*image.RGBA
+	helper := func(_ WorkerConfig, mode Mode, opts captureOptions, onStatus func(ntmediabox.Status), onFrame func(ntmediabox.Frame)) (*ntmediabox.Client, error) {
+		if !opts.lend {
+			t.Error("a session without a callback does not borrow frames")
+		}
+		return startInProcess(mode.Device, cam, opts, onStatus, func(f ntmediabox.Frame) {
+			mu.Lock()
+			borrowed = append(borrowed, f.Image)
+			mu.Unlock()
+			onFrame(f)
+		}), nil
+	}
+	statuses := make(chan ntmediabox.Status, 64)
+	s, err := startSession(helper, WorkerConfig{}, Mode{"video0", "YUYV", 640, 480}, SessionOptions{Output: image.Pt(4, 2)}, func(st ntmediabox.Status) { statuses <- st }, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	waitFor(t, statuses, ntmediabox.Playing)
+	var dst image.RGBA
+	s.FrameInto(&dst)
+	for v := byte(1); v <= 3; v++ {
+		cam.steps <- v
+		frameInto(t, s, &dst)
+		filled(t, &dst, v)
+	}
+	if err := s.Pause(); err != nil {
+		t.Fatal(err)
+	}
+	// The report comes on the goroutine that delivered the frames, after
+	// them.
+	waitFor(t, statuses, ntmediabox.Paused)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(borrowed) < 3 {
+		t.Fatalf("%d frames delivered, want 3", len(borrowed))
+	}
+	for i, img := range borrowed {
+		if img != borrowed[0] {
+			t.Fatalf("frame %d came in a picture of its own", i)
+		}
+	}
+	for i, b := range borrowed[0].Pix {
+		if b != 0 {
+			t.Fatalf("while paused byte %d of the borrowed picture is still %d", i, b)
+		}
+	}
+
+	callback := func(_ WorkerConfig, mode Mode, opts captureOptions, onStatus func(ntmediabox.Status), onFrame func(ntmediabox.Frame)) (*ntmediabox.Client, error) {
+		if opts.lend {
+			t.Error("a session with a callback borrows frames")
+		}
+		return startInProcess(mode.Device, cam, opts, onStatus, onFrame), nil
+	}
+	withCallback, err := startSession(callback, WorkerConfig{}, Mode{"video0", "YUYV", 640, 480}, SessionOptions{Output: image.Pt(4, 2)}, nil, func(ntmediabox.Frame) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	withCallback.Close()
+}
+
+// A session without a frame callback takes no new memory the size of a
+// frame for each frame it receives: ntmediabox lends the picture, and
+// FrameInto's copies reuse the session's memory and the program's. The
+// bound is far above what other goroutines in the process allocate
+// meanwhile, which TotalAlloc counts too, and far below one frame.
+func TestASessionWithoutACallbackAllocatesNoFramePerFrame(t *testing.T) {
+	const width, height, frames = 640, 480, 20
+	statuses := make(chan ntmediabox.Status, 64)
+	s, err := StartSyntheticSession(Mode{SyntheticDevice, "BGRA", width, height}, SessionOptions{}, func(st ntmediabox.Status) {
+		select {
+		case statuses <- st:
+		default:
+		}
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	waitFor(t, statuses, ntmediabox.Playing)
+	var dst image.RGBA
+	take := func(n int) {
+		for range n {
+			frameInto(t, s, &dst)
+		}
+	}
+	take(3)
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	take(frames)
+	runtime.ReadMemStats(&after)
+	perFrame := (after.TotalAlloc - before.TotalAlloc) / frames
+	t.Logf("%d bytes allocated a frame of %d", perFrame, width*height*4)
+	if perFrame > width*height*4/16 {
+		t.Fatalf("%d bytes allocated a frame of %d", perFrame, width*height*4)
+	}
+}
+
 // FrameInto from several goroutines, while frames arrive and the session
 // pauses and plays, is safe under the race detector.
 func TestFrameIntoConcurrently(t *testing.T) {
@@ -839,12 +946,17 @@ func TestFrameIntoConcurrently(t *testing.T) {
 }
 
 // After Pause, Stop, Reconfigure and Close, no byte of an earlier frame
-// stays reachable from the session's frame slot: the frame it kept is let
-// go, its own copy is zeroed and let go, and after Close a frame that
-// arrives is not kept.
+// stays reachable from the session's frame slot, with a frame callback or
+// without: the slot's copy is zeroed and let go, and after Close a frame
+// that arrives is not kept.
 func TestFrameIntoKeepsNoFrameAfterTheCameraStops(t *testing.T) {
+	t.Run("callback", func(t *testing.T) { checkKeepsNoFrame(t, func(ntmediabox.Frame) {}) })
+	t.Run("no callback", func(t *testing.T) { checkKeepsNoFrame(t, nil) })
+}
+
+func checkKeepsNoFrame(t *testing.T, onFrame func(ntmediabox.Frame)) {
 	cam := newStepCamera()
-	s, statuses := pipeSessionWith(t, cam, Mode{"video0", "YUYV", 640, 480}, SessionOptions{Output: image.Pt(4, 2)}, func(ntmediabox.Frame) {})
+	s, statuses := pipeSessionWith(t, cam, Mode{"video0", "YUYV", 640, 480}, SessionOptions{Output: image.Pt(4, 2)}, onFrame)
 	waitFor(t, statuses, ntmediabox.Playing)
 	var dst image.RGBA
 	s.FrameInto(&dst)

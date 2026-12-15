@@ -46,7 +46,7 @@ func startHelper(_ WorkerConfig, mode Mode, opts captureOptions, onStatus func(n
 		defer camera.destroy()
 		serveWith(backend, mode.Device, camera, opts)
 	}()
-	return ntmediabox.NewClientWithKill(host, onStatus, onFrame, func() { <-done }), nil
+	return ntmediabox.NewClientWithOptions(host, opts.clientOptions(onStatus, onFrame, func() { <-done })), nil
 }
 
 func probeAVFoundation(ctx context.Context, _ WorkerConfig, device string) (avDiscovery, error) {

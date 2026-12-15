@@ -59,22 +59,20 @@ import (
 //
 // The session keeps frames for FrameInto from its first call on, so the
 // first call returns false, and a session that never calls it keeps
-// nothing. FrameInto and the frame callback may be used together. Without
-// a callback (onFrame nil) the session keeps each frame as it arrives, and
-// FrameInto's copy is the only one. With one, each frame still goes to the
-// callback, which owns its picture as before, and the session first copies
-// the frame into memory of its own, reused from frame to frame, for
-// FrameInto: one more copy of each frame while both are used. Pause, Stop,
-// Reconfigure and Close let go of what the session kept: with a callback
-// they zero the session's copy and let it go; without one they let go of
-// the delivered picture it kept, which no one else holds, without zeroing
-// it. Either way no earlier frame stays reachable from the session. A
-// frame of an older generation that arrives after Reconfigure, Stop or a
-// Play that turns the camera on again is not kept, nor is any frame after
-// Close. Each frame is still a new
-// picture as it arrives from the backend, which ntmediabox allocates;
-// FrameInto saves the program's own copies, not those. MaxFrameRate
-// applies to the frames FrameInto sees as to the callback's.
+// nothing. It keeps each frame as a copy in memory of its own, reused from
+// frame to frame, and FrameInto copies from there. FrameInto and the frame
+// callback may be used together: each frame still goes to the callback,
+// which owns its picture as before, and arrives from ntmediabox as a new
+// picture for it. Without a callback (onFrame nil) ntmediabox lends the
+// session one picture for every frame instead, which the session clears
+// once it has handled each frame, kept or not, so a session that receives
+// frames only through FrameInto takes no new memory the size of a frame
+// for each. Pause, Stop, Reconfigure and Close zero the session's copy and
+// let it go, so no earlier frame stays reachable from the session. A frame
+// of an older generation that arrives after Reconfigure, Stop or a Play
+// that turns the camera on again is not kept, nor is any frame after
+// Close. MaxFrameRate applies to the frames FrameInto sees as to the
+// callback's.
 //
 // It is safe to call from any goroutine, and like State it never waits for
 // a command under way.
@@ -104,9 +102,10 @@ func (s *Session) FrameInto(dst *image.RGBA) (bool, error) {
 }
 
 // deliver is what the client calls with each frame, on its reader
-// goroutine: it mirrors the frame if the options say so, keeps it for
+// goroutine: it mirrors the frame if the options say so, keeps a copy for
 // FrameInto once FrameInto has been called, and hands it to the program's
-// callback. A frame that arrives from Pause or Stop until Play, or one of
+// callback. With no callback the frame is lent, valid only until deliver
+// returns. A frame that arrives from Pause or Stop until Play, or one of
 // a generation older than the one in force at the slot's last drop, is
 // neither kept nor handed on: the backend took it before it handled the
 // command that ended its run. Play starts a generation and drops the slot
@@ -125,7 +124,7 @@ func (s *Session) deliver(f ntmediabox.Frame) {
 		mirrorRGBA(f.Image)
 	}
 	if keep {
-		s.frames.put(f, s.onFrame != nil, &s.stopped)
+		s.frames.put(f, &s.stopped)
 	}
 	if s.onFrame != nil {
 		s.onFrame(f)
@@ -140,13 +139,14 @@ type frameSlot struct {
 	// mu guards the rest. It is held to keep a frame and to copy one out,
 	// never while sending a command.
 	mu   sync.Mutex
-	img  *image.RGBA // the newest frame kept, or nil
+	img  *image.RGBA // the newest frame kept (&own), or nil
 	gen  uint64      // its generation
 	seq  uint64      // counts the frames kept
 	read uint64      // the seq of the frame FrameInto last returned
-	// own holds the slot's copy of the newest frame when the frame also
-	// goes to the program's callback, which owns that picture. Its memory
-	// is reused from frame to frame while the camera runs.
+	// own holds the slot's copy of the newest frame. The delivered
+	// picture is the callback's, or with no callback the client's, lent
+	// only until deliver returns. Its memory is reused from frame to
+	// frame while the camera runs.
 	own image.RGBA
 	// closed says the session was closed: nothing is kept after.
 	closed bool
@@ -157,40 +157,35 @@ type frameSlot struct {
 	current atomic.Uint64
 }
 
-// put keeps f as the newest frame: the picture itself, which no one else
-// holds, or with copied a copy of it in the slot's own memory. It keeps
-// nothing once stopped is set, nor after close, nor a frame of an older
-// generation than the one in force at the last drop. Pause and Stop set
-// stopped, and Reconfigure, Stop and Play after Pause start a generation,
-// before they drop the unread frame under the same lock, so a frame that
-// races them is either dropped or never kept; so does Close with closed.
-func (k *frameSlot) put(f ntmediabox.Frame, copied bool, stopped *atomic.Bool) {
+// put keeps a copy of f in the slot's own memory as the newest frame. It
+// keeps nothing once stopped is set, nor after close, nor a frame of an
+// older generation than the one in force at the last drop. Pause and Stop
+// set stopped, and Reconfigure, Stop and Play after Pause start a
+// generation, before they drop the unread frame under the same lock, so a
+// frame that races them is either dropped or never kept; so does Close
+// with closed.
+func (k *frameSlot) put(f ntmediabox.Frame, stopped *atomic.Bool) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if k.closed || stopped.Load() || f.Gen < k.current.Load() {
 		return
 	}
 	img := f.Image
-	if copied {
-		if n := len(img.Pix); cap(k.own.Pix) >= n {
-			k.own.Pix = k.own.Pix[:n]
-		} else {
-			k.own.Pix = make([]byte, n)
-		}
-		copy(k.own.Pix, img.Pix)
-		k.own.Stride, k.own.Rect = img.Stride, img.Rect
-		img = &k.own
+	if n := len(img.Pix); cap(k.own.Pix) >= n {
+		k.own.Pix = k.own.Pix[:n]
+	} else {
+		k.own.Pix = make([]byte, n)
 	}
-	k.img, k.gen = img, f.Gen
+	copy(k.own.Pix, img.Pix)
+	k.own.Stride, k.own.Rect = img.Stride, img.Rect
+	k.img, k.gen = &k.own, f.Gen
 	k.seq++
 }
 
-// drop lets go of the frame kept, read or not, as the camera stops or
-// changes mode, and zeroes and lets go of the slot's own copy, so no
-// earlier frame stays reachable from the session through the slot. gen is
-// the generation now in force; a frame of an older one is not kept after.
-// The frame kept without a callback is the delivered picture itself, which
-// is let go, not zeroed.
+// drop zeroes and lets go of the frame kept, read or not, as the camera
+// stops or changes mode, so no earlier frame stays reachable from the
+// session through the slot. gen is the generation now in force; a frame of
+// an older one is not kept after.
 func (k *frameSlot) drop(gen uint64) {
 	k.mu.Lock()
 	k.current.Store(max(k.current.Load(), gen))
