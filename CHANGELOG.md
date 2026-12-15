@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## Unreleased
+
+- Require ntconfine v0.4.0 and ntmediabox v0.3.0. The camera policies and the media protocol are unchanged. Once a worker exits, ntconfine now kills the rest of its process group before reaping it. Ship the confinement stage built from the same version as the host.
+- Camera Lab uses ntimgui v0.4.0, ntgpuimage v0.7.0, ntpicture v0.3.1 and booba v0.14.0. Camera Lab and the picker use upstream Bubble Tea v2.3.0 in place of a fork.
+
 ## v0.3.0 (2026-12-13)
 
 Native sessions gain the browser's `FrameInto`, upright and mirrored frames, a frame-rate cap, camera position, permission as its own step, and, on iOS and iPadOS, an interruption status. A `Play` after `Pause` now starts a new generation, so no frame from before the `Pause` is delivered after it. iOS and iPadOS frames come at the size the camera delivers. A synthetic camera lets a program test its session path where there is no camera, and Camera Check runs the iOS checks on a device or in the Simulator.

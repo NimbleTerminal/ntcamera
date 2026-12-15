@@ -145,7 +145,7 @@ for {
 
 ## Media protocol
 
-ntcamera uses the v0.2.0 media protocol unchanged. The helper calls `ntmediabox.Serve` with a decoder factory. The client sends controls on fd 3 and receives interleaved status changes and pushed RGBA frames on the same connection.
+ntcamera uses the ntmediabox v0.3.0 media protocol unchanged. The helper calls `ntmediabox.Serve` with a decoder factory. The client sends controls on fd 3 and receives interleaved status changes and pushed RGBA frames on the same connection.
 
 | Client operation | Camera behavior |
 | --- | --- |
@@ -159,7 +159,7 @@ ntcamera uses the v0.2.0 media protocol unchanged. The helper calls `ntmediabox.
 
 To change capture format or resolution, call `Mode.OpenRequest` followed by `client.OpenMedia(req)`. Send `Resize` when the desired presentation size changes. Switching physical cameras requires closing the client and starting a helper for the new device. A received name can only select the descriptor granted at launch.
 
-`Serve` polls the decoder at 30 Hz. A nonblocking dequeue returns no pixels when there is no sample. A successful dequeue produces tightly packed RGBA8 and the protocol adds command generation and frame sequence. Hosts that reopen a mode or stop should discard queued frames with an old `Gen`. Transport bounds and terminal-string sanitization stay in ntmediabox. The wire ceiling is 4096 pixels per side. [Media protocol source](https://github.com/NimbleTerminal/ntmediabox/blob/v0.2.0/pkg/mediabox/mediaproc.go)
+`Serve` polls the decoder at 30 Hz. A nonblocking dequeue returns no pixels when there is no sample. A successful dequeue produces tightly packed RGBA8 and the protocol adds command generation and frame sequence. Hosts that reopen a mode or stop should discard queued frames with an old `Gen`. Transport bounds and terminal-string sanitization stay in ntmediabox. The wire ceiling is 4096 pixels per side. [Media protocol source](https://github.com/NimbleTerminal/ntmediabox/blob/v0.3.0/pkg/mediabox/mediaproc.go)
 
 ## Camera Lab demo
 
@@ -177,7 +177,7 @@ task demo
 
 On Linux amd64 and arm64, the task also builds the capture worker and confinement stage beside Camera Lab in `bin/`. Press **C** to probe `video0` and preview its compatible mode nearest 640×480. To select another camera, run `task demo -- -device video1`. On macOS, `task demo` builds and signs `bin/CameraLab.app` and launches its terminal executable. Press **C** to request video from the default camera or pass an AVFoundation unique ID with `task demo -- -device 'DEVICE_ID'`. Windows users can try the effects on color bars in the terminal and open the browser demo for live capture.
 
-The macOS build uses Go, the Swift compiler and SDK selected by `xcrun`, and `codesign`. The camera policy comes from ntconfine v0.3.0, which the modules require. Set `NTCONFINE_DIR` to build against a local ntconfine checkout instead. A plain `go build` still returns `ErrUnsupported` on macOS: the build script enables the `ntcamera_macos` tag in the host and links Swift only into the worker. The default signature is ad hoc for local development. Set `MACOS_SIGN_IDENTITY` to sign with a specific identity.
+The macOS build uses Go, the Swift compiler and SDK selected by `xcrun`, and `codesign`. The camera policy comes from ntconfine v0.4.0, which the modules require. Set `NTCONFINE_DIR` to build against a local ntconfine checkout instead. A plain `go build` still returns `ErrUnsupported` on macOS: the build script enables the `ntcamera_macos` tag in the host and links Swift only into the worker. The default signature is ad hoc for local development. Set `MACOS_SIGN_IDENTITY` to sign with a specific identity.
 
 ## Camera page for a phone
 
@@ -231,7 +231,7 @@ The Linux host opens the device read/write with nonblocking I/O, close-on-exec a
 
 Landlock associates `LANDLOCK_ACCESS_FS_IOCTL_DEV` with the device descriptor at open time. The inherited descriptor carries the host's access to that camera. The confined worker can issue device ioctls on it, including operations beyond the capture subset used here. Access to a camera driver is part of the trust decision when selecting a device. [Landlock file descriptor access rights](https://docs.kernel.org/userspace-api/landlock.html)
 
-Moving the device open into the Linux worker would require a new ntconfine policy grant for `READ_FILE | WRITE_FILE | IOCTL_DEV` on the exact character node, with Landlock ABI 5 or newer for ioctl mediation. [ntconfine v0.3.0 Linux stage](https://github.com/NimbleTerminal/ntconfine/blob/v0.3.0/confine_linux.go)
+Moving the device open into the Linux worker would require a new ntconfine policy grant for `READ_FILE | WRITE_FILE | IOCTL_DEV` on the exact character node, with Landlock ABI 5 or newer for ioctl mediation. [ntconfine v0.4.0 Linux stage](https://github.com/NimbleTerminal/ntconfine/blob/v0.4.0/confine_linux.go)
 
 `internal/v4l2` implements QUERYCAP, S_FMT, REQBUFS, QUERYBUF/MMAP, QBUF, STREAMON, DQBUF and STREAMOFF. It checks the negotiated layout, mapping sizes, returned index and bytes used before sampling a frame. Each poll drains superseded ready buffers so only the latest sample is converted, respects padded scanlines, and requeues buffers after copying. At most 16 mappings (64 MiB per buffer, 256 MiB total) bound device buffer use. The converter handles BT.601 and BT.709 Y′CbCr matrices at full or limited range. Cameras requiring MJPEG, multi-planar capture, or other colorimetry need an additional backend mode. [V4L2 streaming I/O](https://docs.kernel.org/userspace-api/media/v4l/mmap.html)
 
