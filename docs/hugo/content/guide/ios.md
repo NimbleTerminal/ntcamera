@@ -170,7 +170,7 @@ Camera Check logs, as each session starts, the active format, its dynamic aspect
 
 ## Frame rate and memory
 
-The capture code samples the camera at most 30 times a second, and every frame it delivers is a new picture that the program owns: it can keep it, hand it to another goroutine, or upload it later without copying it. A 720×1280 frame is 3.7 MB. A program that uses fewer frames than that, such as one that redraws a scene 15 times a second, sets `MaxFrameRate`:
+The capture code samples the camera at most 30 times a second, and every frame it delivers to the frame callback is a new picture that the program owns: it can keep it, hand it to another goroutine, or upload it later without copying it. A session with no callback, read through `session.FrameInto`, takes no such picture for each frame (see below). A 720×1280 frame is 3.7 MB. A program that uses fewer frames than that, such as one that redraws a scene 15 times a second, sets `MaxFrameRate`:
 
 ```go
 session, err := ntcamera.StartSessionWithOptions(ntcamera.WorkerConfig{}, mode, ntcamera.SessionOptions{
