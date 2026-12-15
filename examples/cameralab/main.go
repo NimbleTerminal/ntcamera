@@ -59,6 +59,7 @@ type lab struct {
 	last              renderJob
 	generation        uint64
 	gpuFailed         bool
+	pointer           pixelMouse
 }
 
 func newLab(ctx context.Context, device string) *lab {
@@ -165,7 +166,7 @@ func nextTick() tea.Cmd {
 }
 func (m *lab) Init() tea.Cmd {
 	if nativeTerminal {
-		return tea.Batch(nextTick(), m.preview.Init(), m.preview.SetSize(m.width, max(0, m.height-15)))
+		return tea.Batch(nextTick(), m.preview.Init(), m.preview.SetSize(m.width, max(0, m.height-15)), tea.Raw(pixelMouseQuery))
 	}
 	return nextTick()
 }
@@ -200,6 +201,10 @@ func (m *lab) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	generation := m.generation
 	if nativeTerminal {
 		cmds = append(cmds, m.preview.Update(msg), m.panelPicture.Update(msg))
+		if seq := m.pointer.update(msg); seq != "" {
+			cmds = append(cmds, tea.Raw(seq))
+		}
+		m.ui.SetPixelMouse(m.pointer.cellSize())
 	}
 	oldStatus, oldGPU := m.status, m.gpuStatus
 	oldTab, oldControls := m.activeTab, m.controls
@@ -386,6 +391,7 @@ func main() {
 	done := make(chan struct{})
 	go func() { defer close(done); m.render(p.Send) }()
 	_, err := p.Run()
+	os.Stdout.WriteString(m.pointer.exitSeq())
 	m.stopCamera()
 	cancel()
 	m.captures.Wait()

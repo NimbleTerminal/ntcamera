@@ -44,6 +44,8 @@ task demo-serve   # in a browser, at http://localhost:8090
 
 Try the color bars first. **C** switches between the test signal and the camera, and **R** resets every adjustment. In the browser you can also drag the swirl's center on the preview. The effects need a WebGPU adapter that can run shaders.
 
+In a terminal that reports its cell size and recognizes pixel mouse reports (mode 1016), the sliders follow the pointer within a cell. Camera Lab asks the terminal for both at startup and turns the mode off when it exits. Elsewhere a slider moves a cell at a time.
+
 In a terminal on Linux, **C** previews `video0` in its mode nearest 640×480; choose another camera with `task demo -- -device video1`. On macOS it asks for the default camera; pass a unique ID with `task demo -- -device 'DEVICE_ID'`.
 
 Source: [`examples/cameralab`](https://github.com/NimbleTerminal/ntcamera/tree/main/examples/cameralab)

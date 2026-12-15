@@ -4,6 +4,7 @@
 
 - Require ntconfine v0.4.0 and ntmediabox v0.3.0. The camera policies and the media protocol are unchanged. Once a worker exits, ntconfine now kills the rest of its process group before reaping it. Ship the confinement stage built from the same version as the host.
 - Camera Lab uses ntimgui v0.4.0, ntgpuimage v0.7.0, ntpicture v0.3.1 and booba v0.14.0. Camera Lab and the picker use upstream Bubble Tea v2.3.0 in place of a fork.
+- In a terminal that reports its cell size and recognizes pixel mouse reports (mode 1016), Camera Lab's sliders follow the pointer within a cell.
 
 ## v0.3.0 (2026-12-13)
 

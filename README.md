@@ -169,7 +169,7 @@ Try the color bars first. The **Color** tab controls exposure, contrast, saturat
 
 ### Native example
 
-Run Camera Lab from the repository root. The native preview starts with color bars. ntpicture probes the terminal for Kitty graphics and displays both the preview and ntimgui controls as raster images when supported. Other terminals use glyphs for both. The status line shows the selected mode.
+Run Camera Lab from the repository root. The native preview starts with color bars. ntpicture probes the terminal for Kitty graphics and displays both the preview and ntimgui controls as raster images when supported. Other terminals use glyphs for both. The status line shows the selected mode. Where the terminal reports its cell size and recognizes pixel mouse reports (mode 1016), the sliders follow the pointer within a cell.
 
 ```sh
 task demo
